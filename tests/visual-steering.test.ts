@@ -98,12 +98,17 @@ describe("teacher visual steering prompt composition", () => {
 		assert.equal(agyPractice.state.systemPrompt.includes("## Visual intuition check"), false);
 	});
 
-	it("includes Pele+Temml mermaid LaTeX, visual discernment table, and quiz-vs-artifact guidance", () => {
+	it("includes Pele+Temml mermaid LaTeX, visual discernment table, rich code block guidance, and quiz-vs-artifact guidance", () => {
 		const teacherPrompt = composeInstructions("teacher");
 		assert.match(teacherPrompt, /Pele \+ Temml/);
 		assert.match(teacherPrompt, /Visual discernment — pick the right medium \(or none\)/);
+		assert.match(teacherPrompt, /Inline `smiles`.*when `smiles` blocks are enabled in your instructions/);
+		assert.match(teacherPrompt, /Inline `tikz`.*when `tikz` blocks are enabled in your instructions/);
+		assert.match(teacherPrompt, /when `smiles` or `tikz` rich code blocks are enabled in your instructions/);
 		assert.match(teacherPrompt, /No visual/);
 		assert.match(teacherPrompt, /`quiz` ends the turn immediately/);
 		assert.match(teacherPrompt, /Never fire a figure-dependent `quiz` or `explain` check until the `visual`\/`demo` has actually arrived/);
+		assert.match(GEMINI_VISUAL_STEER_RULE, /when enabled in your instructions, inline `smiles`.*and `tikz`/);
+		assert.match(buildGeminiVisualSteerRule([]), /when enabled in your instructions, inline `smiles`.*and `tikz`/);
 	});
 });

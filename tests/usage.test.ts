@@ -151,6 +151,7 @@ test("summarizeAcpSessionUsage: measured vs legacy all-zero, partial coverage, r
 	assert.deepEqual(zeroSummary, {
 		acpTurnCount: 1,
 		measuredTurnCount: 0,
+		contextOnlyTurnCount: 0,
 		unmeasuredTurnCount: 1,
 		inputTokens: 0,
 		outputTokens: 0,
@@ -200,4 +201,53 @@ test("summarizeAcpSessionUsage: measured vs legacy all-zero, partial coverage, r
 	assert.equal(noCache.cacheHitRate, 0);
 	// sessionCacheHitRate stays honest when legacy all-zero Antigravity turn is present.
 	assert.equal(sessionCacheHitRate({ turns: [legacyZero, legacySalvaged] }), 3_000 / 4_000);
+
+	// Parked / context-only ACP turns (with acpContext and no measured tokens) count in contextOnlyTurnCount, not unmeasuredTurnCount.
+	const parkedEmptySteps = agyTurn("parked_empty", {
+		steps: [],
+		acpContext: { used: 27_170, size: 1_048_576 },
+	});
+	const parkedZeroStep = agyTurn("parked_zero", {
+		acpContext: { used: 0, size: 1_048_576 },
+	});
+	assert.equal(hasMeasuredTurnUsage(parkedEmptySteps), false);
+	assert.equal(hasMeasuredTurnUsage(parkedZeroStep), false);
+
+	const parkedOnly = summarizeAcpSessionUsage([parkedEmptySteps, parkedZeroStep]);
+	assert.deepEqual(parkedOnly, {
+		acpTurnCount: 2,
+		measuredTurnCount: 0,
+		contextOnlyTurnCount: 2,
+		unmeasuredTurnCount: 0,
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheWriteTokens: 0,
+		reasoningTokens: 0,
+		totalTokens: 0,
+		cacheHitRate: null,
+		reportedCosts: [],
+	});
+
+	// Mixed parked + settled ACP turns: no false unmeasuredTurnCount, and settled turn with acpContext stays in measuredTurnCount.
+	const settledWithContext = agyTurn("settled_ctx", {
+		acpUsageReported: true,
+		acpContext: { used: 37_905, size: 1_048_576 },
+		steps: [call({ inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 3_000, cacheWriteTokens: 0 })],
+	});
+	const mixedLive = summarizeAcpSessionUsage([parkedEmptySteps, parkedZeroStep, settledWithContext]);
+	assert.equal(mixedLive.acpTurnCount, 3);
+	assert.equal(mixedLive.measuredTurnCount, 1);
+	assert.equal(mixedLive.contextOnlyTurnCount, 2);
+	assert.equal(mixedLive.unmeasuredTurnCount, 0);
+	assert.equal(mixedLive.totalTokens, 4_500);
+	assert.equal(mixedLive.cacheHitRate, 3_000 / 4_000);
+	assert.equal(sessionCacheHitRate({ turns: [parkedEmptySteps, parkedZeroStep, settledWithContext] }), 3_000 / 4_000);
+
+	// Mixed with a truly legacy unmeasured turn preserves 3-way split.
+	const mixedWithLegacy = summarizeAcpSessionUsage([legacyZero, parkedEmptySteps, settledWithContext]);
+	assert.equal(mixedWithLegacy.acpTurnCount, 3);
+	assert.equal(mixedWithLegacy.measuredTurnCount, 1);
+	assert.equal(mixedWithLegacy.contextOnlyTurnCount, 1);
+	assert.equal(mixedWithLegacy.unmeasuredTurnCount, 1);
 });

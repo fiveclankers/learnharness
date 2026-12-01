@@ -177,11 +177,12 @@ test("Antigravity StatsBar shows compact Antigravity/reported-cost summary, lazy
 	assert.match(w2.textContent ?? "", /90% left/);
 	assert.ok(!w2.textContent?.includes("resets"), "missing resetsAt omits reset countdown");
 
-	// Per-turn breakdown shows 9.6k tok for measured turn and Usage unavailable for legacy unmeasured turn
+	// Per-turn breakdown shows 9.6k tok for measured turn and — for legacy unmeasured turn
 	const turnRows = [...detail.querySelectorAll("ul:not([data-testid='antigravity-quota-windows']) > li")];
 	assert.equal(turnRows.length, 2);
 	assert.match(turnRows[0]!.textContent ?? "", /9\.6k tok/);
-	assert.match(turnRows[1]!.textContent ?? "", /Usage unavailable/);
+	assert.match(turnRows[1]!.textContent ?? "", /0 steps\s*—|1 steps\s*—/);
+	assert.ok(!turnRows[1]!.textContent?.includes("Usage unavailable"));
 
 	// Refresh button calls ?refresh=1 and surfaces stale badge
 	quotaPayload = { ...quotaPayload, stale: true };
@@ -254,7 +255,96 @@ test("Antigravity StatsBar handles legacy all-zero turns and unavailable quota e
 	});
 
 	assert.equal(document.querySelector('[data-testid="antigravity-usage-unavailable"]')?.textContent, "Usage unavailable");
+	const legacyTurnRow = document.querySelector('[data-testid="stats-detail"] ul:not([data-testid="antigravity-quota-windows"]) > li');
+	assert.match(legacyTurnRow?.textContent ?? "", /1 steps\s*—/);
+	assert.ok(!legacyTurnRow?.textContent?.includes("Usage unavailable"));
 	const quotaUnavailable = document.querySelector('[data-testid="antigravity-quota-unavailable"]')!;
 	assert.match(quotaUnavailable.textContent ?? "", /Limits unavailable/);
 	assert.match(quotaUnavailable.textContent ?? "", /Antigravity bridge not connected/);
+});
+
+test("Antigravity StatsBar shows ctx occupancy for parked turns, pending note before first settle, and no false coverage warning once settled", async () => {
+	const catalog: ModelCatalogResponse = {
+		models: [],
+		providers: [],
+		defaults: null,
+		slots: { strong: null, cheap: null, vision: null },
+		rolePins: {} as ModelCatalogResponse["rolePins"],
+	};
+	globalThis.fetch = async (input) => {
+		const url = String(input);
+		if (url === "/api/models") return Response.json(catalog);
+		if (url === "/api/settings") return Response.json({ settings: { models: {} } });
+		if (url === "/api/chats/agy-parked") return Response.json({ settings: {} });
+		if (url === "/api/antigravity/quota") {
+			return Response.json({
+				available: false,
+				source: "none",
+				accountId: "",
+				accountLabel: "",
+				windows: [],
+				fetchedAt: null,
+				stale: false,
+				error: null,
+			} satisfies AntigravityQuotaResponse);
+		}
+		throw new Error(`unexpected request ${url}`);
+	};
+
+	const parkedTurn: TurnUsage = {
+		id: "p1",
+		messageId: "m1",
+		at: "2026-12-01T12:00:00Z",
+		model: `${ANTIGRAVITY_PROVIDER}:gemini-2.5-pro`,
+		steps: [],
+		acpContext: { used: 27_170, size: 1_048_576 },
+	};
+
+	host = document.createElement("div");
+	document.body.append(host);
+	root = createRoot(host);
+
+	// 1. Parked-only session: shows "Tokens finalize when prompt settles" and "27.2k ctx" (never "Usage unavailable").
+	await act(async () => {
+		root!.render(<StatsBar chatId="agy-parked" turns={[parkedTurn]} contextTokens={27_170} />);
+	});
+	await act(async () => {
+		document.querySelector<HTMLButtonElement>('[data-testid="stats-summary"]')!.click();
+	});
+
+	assert.equal(document.querySelector('[data-testid="antigravity-usage-pending"]')?.textContent, "Tokens finalize when prompt settles");
+	assert.equal(document.querySelector('[data-testid="antigravity-usage-unavailable"]'), null);
+	const parkedOnlyRows = [...document.querySelectorAll('[data-testid="stats-detail"] ul:not([data-testid="antigravity-quota-windows"]) > li')];
+	assert.equal(parkedOnlyRows.length, 1);
+	assert.match(parkedOnlyRows[0]!.textContent ?? "", /27\.2k ctx/);
+	assert.ok(!parkedOnlyRows[0]!.textContent?.includes("Usage unavailable"));
+
+	// 2. Mixed parked + settled ACP turns: shows clean token breakdown, 27.2k ctx on parked turn, 9.6k tok on settled turn, and NO false coverage warning.
+	const settledTurn: TurnUsage = {
+		id: "s1",
+		messageId: "m2",
+		at: "2026-12-01T12:02:00Z",
+		model: `${ANTIGRAVITY_PROVIDER}:gemini-2.5-pro`,
+		acpUsageReported: true,
+		acpContext: { used: 37_905, size: 1_048_576 },
+		steps: [{ inputTokens: 1_200, outputTokens: 800, cacheReadTokens: 7_600, cacheWriteTokens: 0, reasoningTokens: 300 }],
+	};
+	await act(async () => {
+		root!.render(<StatsBar chatId="agy-parked" turns={[parkedTurn, settledTurn]} contextTokens={37_905} />);
+	});
+
+	const breakdown = document.querySelector('[data-testid="antigravity-token-breakdown"]')!;
+	assert.match(breakdown.textContent ?? "", /Input\s*1\.2k/);
+	assert.match(breakdown.textContent ?? "", /Cached\s*7\.6k/);
+	assert.match(breakdown.textContent ?? "", /Output\s*800 \(incl\. 300 reasoning\)/);
+	assert.match(breakdown.textContent ?? "", /Total\s*9\.6k/);
+	assert.equal(document.querySelector('[data-testid="antigravity-usage-coverage"]'), null);
+	assert.equal(document.querySelector('[data-testid="antigravity-usage-pending"]'), null);
+	assert.equal(document.querySelector('[data-testid="antigravity-usage-unavailable"]'), null);
+	assert.equal(document.querySelector('[data-testid="stats-cache-hit-rate"]')?.textContent, "Cache hit rate86.4%");
+
+	const mixedRows = [...document.querySelectorAll('[data-testid="stats-detail"] ul:not([data-testid="antigravity-quota-windows"]) > li')];
+	assert.equal(mixedRows.length, 2);
+	assert.match(mixedRows[0]!.textContent ?? "", /27\.2k ctx/);
+	assert.match(mixedRows[1]!.textContent ?? "", /9\.6k tok/);
 });

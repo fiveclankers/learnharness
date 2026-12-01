@@ -21,7 +21,16 @@ import {
 	type BridgeToolResult,
 	type ToolBridge,
 } from "./mcp-bridge.ts";
-import { mergeTextBlocks, renderUserMessages, userMessageBlocks, type PromptBlock } from "./transcript.ts";
+import {
+	LeakedToolCallFilter,
+	mergeTextBlocks,
+	renderUserMessages,
+	stripLeakedToolCallLines,
+	userMessageBlocks,
+	type PromptBlock,
+} from "./transcript.ts";
+
+export { stripLeakedToolCallLines };
 
 export interface RunSession {
 	start(prompt: PromptBlock[]): void;
@@ -35,6 +44,7 @@ export class StepWriter {
 	readonly out: AssistantMessageEventStream = createAssistantMessageEventStream();
 	readonly partial: StepWriterMessage;
 	private openBlock?: { kind: "text" | "thinking"; index: number };
+	private readonly textFilter = new LeakedToolCallFilter();
 	private _ended = false;
 	private endCallbacks: Array<() => void> = [];
 
@@ -74,7 +84,7 @@ export class StepWriter {
 		};
 	}
 
-	private closeBlock(): void {
+	private closeOpenBlock(): void {
 		if (!this.openBlock) return;
 		const { kind, index } = this.openBlock;
 		const block = this.partial.content[index];
@@ -86,16 +96,34 @@ export class StepWriter {
 		this.openBlock = undefined;
 	}
 
-	text(delta: string): void {
-		if (this._ended || !delta) return;
+	private closeBlock(): void {
+		if (!this._ended) {
+			this.emitTextChunk(this.textFilter.flush());
+		}
+		this.closeOpenBlock();
+	}
+
+	private emitTextChunk(chunk: string): string {
+		if (!chunk) return "";
 		if (this.openBlock?.kind !== "text") {
-			this.closeBlock();
+			this.closeOpenBlock();
 			this.partial.content.push({ type: "text", text: "" });
 			this.openBlock = { kind: "text", index: this.partial.content.length - 1 };
 			this.out.push({ type: "text_start", contentIndex: this.openBlock.index, partial: this.partial });
 		}
-		(this.partial.content[this.openBlock.index] as { text: string }).text += delta;
-		this.out.push({ type: "text_delta", contentIndex: this.openBlock.index, delta, partial: this.partial });
+		(this.partial.content[this.openBlock.index] as { text: string }).text += chunk;
+		this.out.push({ type: "text_delta", contentIndex: this.openBlock.index, delta: chunk, partial: this.partial });
+		return chunk;
+	}
+
+	flushPendingText(): string {
+		if (this._ended) return "";
+		return this.emitTextChunk(this.textFilter.flush());
+	}
+
+	text(delta: string): string {
+		if (this._ended || !delta) return "";
+		return this.emitTextChunk(this.textFilter.push(delta));
 	}
 
 	thinking(delta: string): void {
@@ -260,10 +288,10 @@ const DROPPED_TOOL_EXCLUSION_RE =
 	/\b(?:does this sequence work for you|how do you want to handle|would you like anything added|baseline assessment is recorded|teaching phase takes over|take a look at the plan map)\b/i;
 
 const DROPPED_TOOL_THINKING_RE =
-	/\bdistractor|\banswer\s+options?\b|\bcorrectAnswer\b|\bmcp_learnharness_(?:quiz|probe|explain|recall|problem)\b|\b(?:quiz|probe|problem)\s+tool\b|\b(?:deploying|posing|constructing|drafting)\s+(?:the\s+|a\s+)?(?:targeted\s+)?(?:assessment|verification|quiz|probe|question|multiple[- ]choice)\b/i;
+	/\bdistractor|\banswer\s+options?\b|\bcorrectAnswer\b|\bmcp_learnharness_(?:quiz|probe|explain|recall|problem)\b|[`'"]?\b(?:quiz|probe|explain|recall|problem)\b[`'"]?\s+tool\b|\b(?:structuring|formulating|drafting|revising|posing|deploying|constructing|building)\s+(?:the\s+|a\s+|an\s+)?(?:initial\s+|targeted\s+|comparative\s+)?(?:assessment|verification|quiz|probe|question|check|prediction|predictive\s+prompt|multiple[- ]choice|choices|substituent\s+choices)\b|\bevaluation\s+trigger\b/i;
 
 const DROPPED_TOOL_TEXT_RE =
-	/\bhere is the .{0,60}question\b|\b(?:sending|attaching|calling|re-sending|re-posting)\s+(?:the\s+)?(?:quiz|probe|problem|tool|question)\b|\bquiz tool is attached\b|\bprobing entry\b|\blet['’]s (?:check|verify|test) (?:this|that|your|the) .{0,80}(?:foundation|model|pathway|series|comparison|check)\b|\blet['’]s see how you handle\b/i;
+	/\bhere is the .{0,60}(?:question|check|prediction|problem)\b|\b(?:sending|attaching|calling|re-sending|re-posting)\s+(?:the\s+)?(?:quiz|probe|problem|tool|question)\b|[`'"]?\b(?:quiz|probe|explain|recall|problem)\b[`'"]?\s+tool(?:\s+call)?\b|\bquiz tool is attached\b|\bprobing entry\b|\bmake your call on (?:this|the) (?:prediction|question|check)\b|\btry this (?:prediction|check|question)\b|\blet['’]s (?:check|verify|test) (?:this|that|your|the) .{0,80}(?:foundation|model|pathway|series|comparison|check|intuition|rule)\b|\blet['’]s see how you handle\b/i;
 
 export function detectDroppedQuestionTool(
 	text: string,
@@ -277,7 +305,7 @@ export function detectDroppedQuestionTool(
 	if (!DROPPED_TOOL_THINKING_RE.test(thinking) && !DROPPED_TOOL_TEXT_RE.test(text)) return null;
 	const combined = `${thinking}\n${text}`;
 	for (const name of candidates) {
-		if (new RegExp(`\\bmcp_learnharness_${name}\\b|\\b${name}\\s+tool\\b`, "i").test(combined)) {
+		if (new RegExp(`\\bmcp_learnharness_${name}\\b|[\`'"]?\\b${name}\\b[\`'"]?\\s+tool\\b`, "i").test(combined)) {
 			return name;
 		}
 	}
@@ -415,8 +443,7 @@ export class AntigravityRun {
 
 	text(delta: string): void {
 		if (this.writer && !this.writer.ended) {
-			this.writer.text(delta);
-			this.turnText += delta;
+			this.turnText += this.writer.text(delta);
 		} else if (delta) {
 			this.buffered.push({ kind: "text", delta });
 		}
@@ -499,7 +526,27 @@ export class AntigravityRun {
 				return;
 			}
 			this.flushBuffered();
-			if (reason === "stop" && !this.activeTurnBackground && this.session && this.droppedToolRetries < 1) {
+			this.turnText += this.writer.flushPendingText();
+			if (
+				reason === "stop" &&
+				this.session &&
+				this.calls.length === 0 &&
+				this.writer.toolCallIds.length === 0 &&
+				this.droppedToolRetries < 2
+			) {
+				if (this.turnText.trim() === "") {
+					this.droppedToolRetries += 1;
+					this.terminalStopReason = null;
+					this.turnText = "";
+					this.turnThinking = "";
+					this.session.start([
+						{
+							type: "text",
+							text: "Your previous response produced no visible reply or tool call for the learner. Reply to the learner now and emit any required native mcp_learnharness_* tool call directly (never write bracketed [tool call: ...] text).",
+						},
+					]);
+					return;
+				}
 				const droppedTool = detectDroppedQuestionTool(this.turnText, this.turnThinking, this.tools);
 				if (droppedTool) {
 					this.droppedToolRetries += 1;
@@ -762,8 +809,7 @@ export class AntigravityRun {
 		if (!this.writer || this.writer.ended) return;
 		for (const item of this.buffered) {
 			if (item.kind === "text") {
-				this.writer.text(item.delta);
-				this.turnText += item.delta;
+				this.turnText += this.writer.text(item.delta);
 			} else {
 				this.writer.thinking(item.delta);
 				this.turnThinking += item.delta;

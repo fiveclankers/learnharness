@@ -76,11 +76,187 @@ export function renderUserMessages(messages: readonly UserMessage[], options: { 
 	return finalizeBlocks(blocks, options);
 }
 
+const LEAKED_TOOL_CALL_LINE_RE = /^\s*(?:\[tool\s*call(?:\s*:|\s+)[^\]]*\]|<\/?tool_call\b[^>]*>)\s*$/i;
+
+export function isLeakedToolCallLine(line: string): boolean {
+	return LEAKED_TOOL_CALL_LINE_RE.test(line);
+}
+
+function couldMatchLeakedToolCallPrefix(line: string): boolean {
+	const s = line.replace(/^[ \t\r]+/, "");
+	if (s.length === 0) return true;
+	const lower = s.toLowerCase();
+	if (lower.startsWith("[")) {
+		if (lower.length <= 5) return "[tool".startsWith(lower);
+		if (!lower.startsWith("[tool")) return false;
+		const rest = lower.slice(5);
+		if (/^[ \t]*$/.test(rest)) return true;
+		const afterWs = rest.replace(/^[ \t]+/, "");
+		if (afterWs.length <= 4) return "call".startsWith(afterWs);
+		if (!afterWs.startsWith("call")) return false;
+		const afterCall = afterWs.slice(4);
+		if (afterCall === "") return true;
+		return /^(?:[ \t]*:|[ \t]+)[^\]]*(?:\][ \t\r]*)?$/.test(afterCall);
+	}
+	if (lower.startsWith("<")) {
+		const target = lower.startsWith("</") ? "</tool_call" : "<tool_call";
+		if (lower.length <= target.length) return target.startsWith(lower);
+		if (!lower.startsWith(target)) return false;
+		const afterTag = lower.slice(target.length);
+		return /^(?![a-z0-9_])[^>]*>?[ \t\r]*$/.test(afterTag);
+	}
+	return false;
+}
+
+export class LeakedToolCallFilter {
+	private atLineStart = true;
+	private pendingLine = "";
+	private pendingBlanks = "";
+	private emittedAny = false;
+	private justDroppedLeaked = false;
+	private trailingNewlines = 0;
+
+	private countNewlines(s: string): number {
+		let count = 0;
+		for (let i = 0; i < s.length; i++) {
+			if (s[i] === "\n") count++;
+		}
+		return count;
+	}
+
+	private recordEmitted(out: string, chunk: string): string {
+		if (!chunk) return out;
+		this.emittedAny = true;
+		let nl = 0;
+		for (let i = chunk.length - 1; i >= 0; i--) {
+			if (chunk[i] === "\n") nl++;
+			else break;
+		}
+		this.trailingNewlines = nl === chunk.length ? this.trailingNewlines + nl : nl;
+		return out + chunk;
+	}
+
+	push(delta: string): string {
+		if (!delta) return "";
+		let out = "";
+		let i = 0;
+		while (i < delta.length) {
+			if (!this.atLineStart) {
+				const nl = delta.indexOf("\n", i);
+				if (nl === -1) {
+					out = this.recordEmitted(out, delta.slice(i));
+					break;
+				}
+				out = this.recordEmitted(out, delta.slice(i, nl + 1));
+				this.atLineStart = true;
+				this.justDroppedLeaked = false;
+				i = nl + 1;
+				continue;
+			}
+
+			const nl = delta.indexOf("\n", i);
+			const end = nl === -1 ? delta.length : nl + 1;
+			this.pendingLine += delta.slice(i, nl === -1 ? delta.length : nl);
+
+			if (nl !== -1) {
+				const line = this.pendingLine;
+				this.pendingLine = "";
+				if (isLeakedToolCallLine(line)) {
+					this.justDroppedLeaked = true;
+					if (!this.emittedAny) {
+						this.pendingBlanks = "";
+					}
+				} else if (/^[ \t\r]*$/.test(line)) {
+					const blank = `${line}\n`;
+					if (this.justDroppedLeaked) {
+						if (this.emittedAny && this.trailingNewlines + this.countNewlines(this.pendingBlanks) < 2) {
+							this.pendingBlanks += blank;
+						}
+					} else {
+						this.pendingBlanks += blank;
+					}
+				} else {
+					if (this.pendingBlanks) {
+						out = this.recordEmitted(out, this.pendingBlanks);
+						this.pendingBlanks = "";
+					}
+					out = this.recordEmitted(out, `${line}\n`);
+					this.justDroppedLeaked = false;
+				}
+				this.atLineStart = true;
+				i = end;
+			} else {
+				if (!couldMatchLeakedToolCallPrefix(this.pendingLine)) {
+					if (this.pendingBlanks) {
+						out = this.recordEmitted(out, this.pendingBlanks);
+						this.pendingBlanks = "";
+					}
+					out = this.recordEmitted(out, this.pendingLine);
+					this.pendingLine = "";
+					this.atLineStart = false;
+					this.justDroppedLeaked = false;
+				}
+				break;
+			}
+		}
+		return out;
+	}
+
+	flush(): string {
+		let out = "";
+		if (this.pendingLine) {
+			const line = this.pendingLine;
+			this.pendingLine = "";
+			if (isLeakedToolCallLine(line)) {
+				this.justDroppedLeaked = true;
+				if (!this.emittedAny) {
+					this.pendingBlanks = "";
+				}
+			} else if (/^[ \t\r]*$/.test(line)) {
+				if (!this.justDroppedLeaked) {
+					if (this.pendingBlanks) {
+						out = this.recordEmitted(out, this.pendingBlanks);
+						this.pendingBlanks = "";
+					}
+					out = this.recordEmitted(out, line);
+				} else {
+					this.pendingBlanks = "";
+				}
+			} else {
+				if (this.pendingBlanks) {
+					out = this.recordEmitted(out, this.pendingBlanks);
+					this.pendingBlanks = "";
+				}
+				out = this.recordEmitted(out, line);
+				this.justDroppedLeaked = false;
+			}
+		}
+		if (this.pendingBlanks) {
+			if (!this.justDroppedLeaked) {
+				out = this.recordEmitted(out, this.pendingBlanks);
+			}
+			this.pendingBlanks = "";
+		}
+		this.atLineStart = true;
+		this.justDroppedLeaked = false;
+		return out;
+	}
+}
+
+export function stripLeakedToolCallLines(text: string): string {
+	if (!text) return text;
+	const filter = new LeakedToolCallFilter();
+	return filter.push(text) + filter.flush();
+}
+
 function assistantBlock(message: AssistantMessage): PromptBlock | undefined {
 	const lines: string[] = [];
 	for (const part of message.content) {
-		if (part.type === "text" && part.text.trim()) {
-			lines.push(`[assistant]\n${part.text}`);
+		if (part.type === "text") {
+			const cleaned = stripLeakedToolCallLines(part.text).trimEnd();
+			if (cleaned.trim()) {
+				lines.push(`[assistant]\n${cleaned}`);
+			}
 		} else if (part.type === "toolCall") {
 			lines.push(`[tool call ${part.name}] ${JSON.stringify(part.arguments)}`);
 		}

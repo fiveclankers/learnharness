@@ -637,7 +637,7 @@ export function buildAntigravitySystemPrompt(systemPrompt: string, tools: readon
 			"Whenever the LearnHarness instructions below name a tool, invoke it via its native MCP tool call mcp_learnharness_<name>:",
 			...tools.map((t) => `- \`${t.name}\` -> \`mcp_learnharness_${t.name}\``),
 			"",
-			"Invoke tools ONLY via native structured tool calls. NEVER output `<tool_call>` XML tags or pseudo-tool markup in text.",
+			"Invoke tools ONLY via native structured tool calls. NEVER output `<tool_call>` XML tags, `[tool call: ...]` / `[tool call ...]` placeholders, or any pseudo-tool markup in prose or text.",
 			"",
 			"CRITICAL: Whenever you intend to pose a graded question, probe, practice problem, or ask_user_question, you MUST emit the native `mcp_learnharness_*` tool call in that SAME response. Never announce or transition to a question in prose (e.g. \"Here is the question\", \"Let's check this...\") and then end the turn without invoking the tool — the learner UI only renders a question card when the tool call is actually emitted.",
 		);

@@ -52,6 +52,7 @@ import {
 	findRun,
 	messageKey,
 	StepWriter,
+	stripLeakedToolCallLines,
 	type AntigravityRun,
 } from "../src/agent/antigravity-acp/run.ts";
 import { renderTranscript } from "../src/agent/antigravity-acp/transcript.ts";
@@ -581,6 +582,7 @@ test("buildAntigravitySystemPrompt builds runtime identity, tool mappings, allow
 	assert.match(promptWithTools, /- `quiz` -> `mcp_learnharness_quiz`/);
 	assert.match(promptWithTools, /- `lookup` -> `mcp_learnharness_lookup`/);
 	assert.match(promptWithTools, /Invoke tools ONLY via native structured tool calls\. NEVER output `<tool_call>` XML tags/);
+	assert.match(promptWithTools, /`\[tool call: \.\.\.\]` \/ `\[tool call \.\.\.\]` placeholders/);
 	assert.equal(promptWithTools.includes("first-class LearnHarness visual"), false);
 	assert.match(promptWithTools, /<\/learnharness_runtime>\n\n---\n\nTeach calculus step-by-step\./);
 
@@ -721,6 +723,36 @@ test("transcript rendering formats neutral bracketed markers with zero XML tool 
 	assert.match(fullText, /\[tool result quiz \(error\)\]\nQuiz failed/);
 	assert.match(fullText, /Now explain it\./);
 	assert.match(fullText, /Do not echo these bracketed transcript headers or emit XML tool tags; invoke tools natively\./);
+
+	// Historical leaked [tool call: ...] and <tool_call> lines inside assistant text are stripped, while real toolCall markers remain
+	const legacyMessages = [
+		{ role: "user" as const, content: "Quiz me" },
+		{
+			role: "assistant" as const,
+			content: [
+				{
+					type: "text" as const,
+					text: "Let us check this.\n\n[tool call: mcp_learnharness_probe]\n\n<tool_call>\n</tool_call>\n[tool call: mcp_learnharness_probe_done]\n",
+				},
+				{ type: "toolCall" as const, id: "call_3", name: "probe", arguments: { topic: "alkenes" } },
+			],
+		},
+		{
+			role: "toolResult" as const,
+			toolCallId: "call_3",
+			toolName: "probe",
+			content: [{ type: "text" as const, text: "Answered" }],
+			isError: false,
+		},
+		{ role: "user" as const, content: "Next" },
+	];
+	const legacyText = renderTranscript(legacyMessages as never, { images: true })
+		.map((b) => (b.type === "text" ? b.text : ""))
+		.join("\n\n");
+	assert.equal(legacyText.includes("mcp_learnharness_probe"), false, "Legacy leaked [tool call: mcp_learnharness_*] must be stripped");
+	assert.equal(legacyText.includes("<tool_call>"), false, "Legacy leaked <tool_call> must be stripped");
+	assert.match(legacyText, /\[assistant\]\nLet us check this\./);
+	assert.match(legacyText, /\[tool call probe\] \{"topic":"alkenes"\}/);
 });
 
 test("parked AntigravityRun wrapped by createWorkerRequestScope completes done('toolUse'), keeps parked run alive without aborting, and resumes to final stop", async () => {
@@ -1127,6 +1159,7 @@ test("background steer borrows foreground run and returns to idle; background-ow
 	fgRun.session = { start: () => {}, dispose: () => {} };
 	const w1 = new StepWriter(model);
 	fgRun.attach(w1, [user1], false);
+	fgRun.text("ok");
 	fgRun.endTurn("stop");
 	assert.equal(fgRun.idle, true);
 	assert.equal(fgRun.background, false);
@@ -1137,6 +1170,7 @@ test("background steer borrows foreground run and returns to idle; background-ow
 	const w2 = new StepWriter(model);
 	fgRun.continueIdle(w2, [user1, assistant1, steerMsg], true, true);
 	assert.equal(fgRun.background, true, "borrowing run becomes background-active during turn");
+	fgRun.text("ok");
 	fgRun.endTurn("stop");
 	assert.equal(fgRun.idle, true, "borrowed foreground run returns to idle on stop");
 	assert.equal(fgRun.closed, false);
@@ -1147,6 +1181,7 @@ test("background steer borrows foreground run and returns to idle; background-ow
 	bgRun.session = { start: () => {}, dispose: () => {} };
 	const wBg = new StepWriter(model);
 	bgRun.attach(wBg, [user1], true);
+	bgRun.text("ok");
 	bgRun.endTurn("stop");
 	assert.equal(bgRun.closed, true, "background-created run must close on stop");
 
@@ -1155,6 +1190,7 @@ test("background steer borrows foreground run and returns to idle; background-ow
 	pureFg.session = { start: () => {}, dispose: () => {} };
 	const wPureFg = new StepWriter(model);
 	pureFg.attach(wPureFg, [user1], false);
+	pureFg.text("ok");
 	pureFg.endTurn("stop");
 	assert.equal(pureFg.idle, true);
 
@@ -1247,6 +1283,7 @@ test("pre-aborted options.signal short-circuits before registry lookup without e
 	run.session = { start: () => {}, dispose: () => {} };
 	const w = new StepWriter(model);
 	run.attach(w, [{ role: "user", content: "hi", timestamp: 1 }], false);
+	run.text("ok");
 	run.endTurn("stop");
 	assert.equal(run.idle, true);
 
@@ -1397,41 +1434,242 @@ test("messageKey detects user image data mutations and tool-result content mutat
 	findRun(`session:${sid}`)?.close();
 });
 
-test("detectDroppedQuestionTool and 1-shot dropped-question recovery fire once and cap retries", async () => {
+test("detectDroppedQuestionTool and dropped-question / blank-turn recovery handle real leaks, subagent-steer, and 2-retry cap", async () => {
 	assert.equal(detectDroppedQuestionTool("Here is the quick question for you:", "", [{ name: "quiz" }, { name: "probe" }]), "quiz");
 	assert.equal(detectDroppedQuestionTool("", "Drafting distractors with Option A and Option B", [{ name: "probe" }]), "probe");
 	assert.equal(detectDroppedQuestionTool("Does this sequence work for you?", "option a", [{ name: "quiz" }]), null);
 	assert.equal(detectDroppedQuestionTool("Option B is wrong because the entropy increases.", "Explain why option B was wrong.", [{ name: "quiz" }]), null);
 	assert.equal(detectDroppedQuestionTool("Here is the quick question:", "", [{ name: "lookup" }]), null);
 
-	const starts: string[] = [];
-	const run = createRun({
-		key: "dropped-q-recovery",
-		signature: "sig-dq",
-		tools: [{ name: "quiz", description: "Quiz", inputSchema: { type: "object", properties: {} } }],
-		idleMs: RUN_IDLE_TIMEOUT_MS,
-	});
-	run.session = {
-		start: (blocks) => {
-			starts.push(blocks.map((b) => (b.type === "text" ? b.text : "")).join(""));
-		},
-		dispose: () => {},
-	};
-	const writer = new StepWriter(makeDummyModel());
-	run.attach(writer, [{ role: "user", content: "Quiz me", timestamp: 1 }], false);
-	run.text("Here is the quick check question for you:");
-	run.endTurn("stop");
-	assert.equal(starts.length, 1);
-	assert.match(starts[0]!, /mcp_learnharness_quiz/);
-	assert.equal(writer.ended, false, "first dropped-question stop triggers 1-shot retry without ending turn");
+	// Exact real-world cases from chat_mx54yht6_8b973735.json (msg 24, msg 34, msg 36)
+	const quizAndProbeTools = [{ name: "probe" }, { name: "quiz" }];
+	assert.equal(
+		detectDroppedQuestionTool(
+			"...meanwhile, make your call on this prediction.",
+			"Structuring an initial predictive prompt... Formulating a targeted comparative prediction... Structuring the choices around these specific structures",
+			[{ name: "quiz" }],
+		),
+		"quiz",
+	);
+	assert.equal(
+		detectDroppedQuestionTool(
+			"Let's test this model on a fresh set of aromatic aldehydes...",
+			"Distractor options...",
+			[{ name: "quiz" }],
+		),
+		"quiz",
+	);
+	assert.equal(
+		detectDroppedQuestionTool(
+			"...without actually firing the `quiz` tool call... Here is the actual check now, holding steric crowding completely constant...",
+			"omitted the evaluation trigger... Revising substituent choices...",
+			quizAndProbeTools,
+		),
+		"quiz",
+	);
+	// Also verify text-only and thinking-only triggers for msg 24 / 34 / 36
+	assert.equal(detectDroppedQuestionTool("...meanwhile, make your call on this prediction.", "", [{ name: "quiz" }]), "quiz");
+	assert.equal(detectDroppedQuestionTool("Let's test this model on a fresh set of aromatic aldehydes...", "", [{ name: "quiz" }]), "quiz");
+	assert.equal(detectDroppedQuestionTool("Here is the actual check now, holding steric crowding completely constant...", "", [{ name: "quiz" }]), "quiz");
+	assert.equal(detectDroppedQuestionTool("", "omitted the evaluation trigger... Revising substituent choices...", [{ name: "quiz" }]), "quiz");
 
-	// Second stop without tool call must finish normally (1-shot cap)
-	run.text("Here is the quick check question again:");
-	run.endTurn("stop");
-	assert.equal(starts.length, 1, "must not retry a second time");
-	assert.equal(writer.ended, true);
-	assert.equal((await writer.out.result()).stopReason, "stop");
-	run.close();
+	// 2-retry cap on dropped-question recovery
+	{
+		const starts: string[] = [];
+		const run = createRun({
+			key: "dropped-q-recovery",
+			signature: "sig-dq",
+			tools: [{ name: "quiz", description: "Quiz", inputSchema: { type: "object", properties: {} } }],
+			idleMs: RUN_IDLE_TIMEOUT_MS,
+		});
+		run.session = {
+			start: (blocks) => {
+				starts.push(blocks.map((b) => (b.type === "text" ? b.text : "")).join(""));
+			},
+			dispose: () => {},
+		};
+		const writer = new StepWriter(makeDummyModel());
+		run.attach(writer, [{ role: "user", content: "Quiz me", timestamp: 1 }], false);
+		run.text("Here is the quick check question for you:");
+		run.endTurn("stop");
+		assert.equal(starts.length, 1);
+		assert.match(starts[0]!, /mcp_learnharness_quiz/);
+		assert.equal(writer.ended, false, "first dropped-question stop triggers retry 1");
+
+		run.text("Here is the actual check now:");
+		run.endTurn("stop");
+		assert.equal(starts.length, 2);
+		assert.match(starts[1]!, /mcp_learnharness_quiz/);
+		assert.equal(writer.ended, false, "second dropped-question stop triggers retry 2");
+
+		// Third stop without tool call must finish normally (2-retry cap)
+		run.text("Here is the quick check question again:");
+		run.endTurn("stop");
+		assert.equal(starts.length, 2, "must not retry a third time");
+		assert.equal(writer.ended, true);
+		assert.equal((await writer.out.result()).stopReason, "stop");
+		run.close();
+	}
+
+	// Dropped-question recovery fires on subagent-steer (background = true) conversation turn
+	{
+		const starts: string[] = [];
+		const run = createRun({
+			key: "dropped-q-steer-bg",
+			signature: "sig-dq-bg",
+			tools: [{ name: "quiz", description: "Quiz", inputSchema: { type: "object", properties: {} } }],
+			idleMs: RUN_IDLE_TIMEOUT_MS,
+			background: false,
+		});
+		run.session = {
+			start: (blocks) => {
+				starts.push(blocks.map((b) => (b.type === "text" ? b.text : "")).join(""));
+			},
+			dispose: () => {},
+		};
+		const writer = new StepWriter(makeDummyModel());
+		run.attach(writer, [{ role: "user", content: "[subagent visual finished]", timestamp: 1 }], true);
+		run.thinking("Distractor options...");
+		run.text("Let's test this model on a fresh set of aromatic aldehydes...");
+		run.endTurn("stop");
+		assert.equal(starts.length, 1, "subagent-steer turn with quiz tool must still trigger dropped-question recovery");
+		assert.match(starts[0]!, /mcp_learnharness_quiz/);
+		assert.equal(writer.ended, false);
+		run.close();
+	}
+
+	// Blank-turn recovery fires for empty text or leaked-[tool call: ...]-only turns with zero tool calls
+	{
+		const starts: string[] = [];
+		const run = createRun({
+			key: "blank-turn-recovery",
+			signature: "sig-blank",
+			tools: [{ name: "probe", description: "Probe", inputSchema: { type: "object", properties: {} } }],
+			idleMs: RUN_IDLE_TIMEOUT_MS,
+		});
+		run.session = {
+			start: (blocks) => {
+				starts.push(blocks.map((b) => (b.type === "text" ? b.text : "")).join(""));
+			},
+			dispose: () => {},
+		};
+		const writer = new StepWriter(makeDummyModel());
+		run.attach(writer, [{ role: "user", content: "Start", timestamp: 1 }], false);
+		run.thinking("Thinking only, forgot to emit output");
+		run.endTurn("stop");
+		assert.equal(starts.length, 1);
+		assert.match(starts[0]!, /no visible reply or tool call/i);
+		assert.equal(writer.ended, false);
+
+		// Second attempt emits ONLY a leaked pseudo-tool-call line (stripped to "") and no trailing newline
+		run.text("\n\n[tool call: mcp_learnharness_probe]");
+		run.endTurn("stop");
+		assert.equal(starts.length, 2, "leaked-only turn must sanitize to blank and trigger retry 2");
+		assert.match(starts[1]!, /no visible reply or tool call/i);
+		assert.equal(writer.ended, false);
+
+		// Third attempt also blank -> hits 2-retry cap and finishes
+		run.endTurn("stop");
+		assert.equal(starts.length, 2);
+		assert.equal(writer.ended, true);
+		const msg = await writer.out.result();
+		assert.equal(msg.stopReason, "stop");
+		assert.deepEqual(
+			msg.content.filter((p) => p.type === "text"),
+			[],
+		);
+		run.close();
+	}
+});
+
+test("StepWriter and stripLeakedToolCallLines strip pseudo-tool-call lines in streaming without delaying normal prose", async () => {
+	assert.equal(stripLeakedToolCallLines("\n\n[tool call: mcp_learnharness_probe]\n"), "");
+	assert.equal(stripLeakedToolCallLines("\n\n[tool call: mcp_learnharness_probe]\n\nHello"), "Hello");
+	assert.equal(
+		stripLeakedToolCallLines("Before.\n\n[tool call: mcp_learnharness_probe]\n\n[tool call quiz]\n\nAfter."),
+		"Before.\n\nAfter.",
+	);
+	assert.equal(stripLeakedToolCallLines("Check $[0, 1)$ and [foo](bar)."), "Check $[0, 1)$ and [foo](bar).");
+
+	const cases = [
+		{
+			name: "single-chunk leaked line before prose",
+			chunks: ["\n\n[tool call: mcp_learnharness_probe]\n\nHere is what happens."],
+			expected: "Here is what happens.",
+		},
+		{
+			name: "leaked line between paragraphs collapses blank lines",
+			chunks: ["Para 1.\n\n[tool call: mcp_learnharness_probe]\n\nPara 2."],
+			expected: "Para 1.\n\nPara 2.",
+		},
+		{
+			name: "arbitrary char-by-char splits with xml and bracket tags",
+			chunks: Array.from("Intro.\n\n  [tool call: probe]  \n\n<tool_call name=\"quiz\">\n</tool_call>\n\nOutro."),
+			expected: "Intro.\n\nOutro.",
+		},
+		{
+			name: "leaked line without trailing newline dropped on done",
+			chunks: ["Done soon.\n\n[tool call: mcp_learnharness_probe_done]"],
+			expected: "Done soon.\n",
+		},
+		{
+			name: "legitimate incomplete [tool prefix preserved on done",
+			chunks: ["[tool"],
+			expected: "[tool",
+		},
+		{
+			name: "legitimate math and markdown links preserved",
+			chunks: ["$[0, 1)$\n", "[foo](bar)\n", "[toolbox] stays"],
+			expected: "$[0, 1)$\n[foo](bar)\n[toolbox] stays",
+		},
+	];
+
+	for (const c of cases) {
+		const writer = new StepWriter(makeDummyModel());
+		for (const chunk of c.chunks) writer.text(chunk);
+		writer.done("stop");
+		const result = await writer.out.result();
+		const text = result.content.filter((p) => p.type === "text").map((p) => p.text).join("");
+		assert.equal(text, c.expected, c.name);
+	}
+
+	// Verify zero streaming lag for normal prose / math / markdown links
+	{
+		const writer = new StepWriter(makeDummyModel());
+		const deltas: string[] = [];
+		const drain = (async () => {
+			for await (const ev of writer.out) {
+				if (ev.type === "text_delta") deltas.push(ev.delta);
+			}
+		})();
+		assert.equal(writer.text("$[0, 1)$"), "$[0, 1)$");
+		assert.equal(
+			(writer.partial.content[0] as { text?: string } | undefined)?.text,
+			"$[0, 1)$",
+			"math chunk must flush immediately without waiting for newline",
+		);
+		assert.equal(writer.text("\n"), "\n");
+		assert.equal(writer.text("[foo](bar)"), "[foo](bar)");
+		assert.equal(
+			(writer.partial.content[0] as { text?: string } | undefined)?.text,
+			"$[0, 1)$\n[foo](bar)",
+			"markdown link must flush immediately",
+		);
+		writer.done("stop");
+		await drain;
+		assert.equal(deltas.join(""), "$[0, 1)$\n[foo](bar)");
+	}
+
+	// Verify leaked-only text before toolCall() leaves no empty text block
+	{
+		const writer = new StepWriter(makeDummyModel());
+		writer.text("\n\n[tool call: mcp_learnharness_probe]\n");
+		writer.toolCall({ id: "tc-1", name: "probe", arguments: {} });
+		writer.done("toolUse");
+		const result = await writer.out.result();
+		assert.equal(result.content.length, 1);
+		assert.equal(result.content[0]?.type, "toolCall");
+	}
 });
 
 test("explicit ACP stopReason mapping rejects cancelled, refusal, and max_turn_requests with partial text and never retains idle", async () => {

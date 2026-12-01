@@ -224,7 +224,7 @@ export function buildGeminiVisualSteerRule(tools?: readonly { name: string }[]):
 	return (
 		"## Visual intuition check\n\n" +
 		`Before finishing a teaching explanation, pause briefly to check whether a picture (${modalityList}) would make the idea click faster than prose alone. ` +
-		`Proactively emit an inline \`mermaid\` diagram (with \`$LaTeX$\` labels where helpful)${dispatchClause} when geometry, fields, vectors, mechanisms, cycles, biological structures, or baseline curves ($x^2$, $x^3$, $|x|$, $e^x$, $\\ln x$, trig, concavity) carry the intuition. ` +
+		`Proactively emit an inline \`mermaid\` diagram (with \`$LaTeX$\` labels where helpful)${dispatchClause} — or, when enabled in your instructions, inline \`smiles\` for organic/chemical structures and \`tikz\` for static plots, FBDs, or circuits — when geometry, fields, vectors, mechanisms, molecules, cycles, biological structures, or baseline curves ($x^2$, $x^3$, $|x|$, $e^x$, $\\ln x$, trig, concavity) carry the intuition. ` +
 		"Skip visuals on pure symbolic or algebraic grinds where a plot adds nothing."
 	);
 }

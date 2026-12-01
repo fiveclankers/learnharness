@@ -339,6 +339,10 @@ export function StatsBar({
 											</p>
 										)}
 									</>
+								) : acpSummary.contextOnlyTurnCount > 0 ? (
+									<p data-testid="antigravity-usage-pending" className="text-muted-foreground">
+										Tokens finalize when prompt settles
+									</p>
 								) : (
 									<p data-testid="antigravity-usage-unavailable" className="text-muted-foreground">
 										Usage unavailable
@@ -440,8 +444,10 @@ export function StatsBar({
 											} else if (hasMeasuredTurnUsage(turn)) {
 												const turnSummary = summarizeAcpSessionUsage([turn]);
 												turnLabel = `${formatTokens(turnSummary.totalTokens)} tok`;
+											} else if (turn.acpContext !== undefined) {
+												turnLabel = `${formatTokens(turn.acpContext.used)} ctx`;
 											} else {
-												turnLabel = "Usage unavailable";
+												turnLabel = "—";
 											}
 										} else {
 											turnLabel = subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c));

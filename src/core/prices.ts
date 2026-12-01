@@ -111,6 +111,7 @@ export interface AcpReportedCostTotal {
 export interface AcpSessionUsageSummary {
 	acpTurnCount: number;
 	measuredTurnCount: number;
+	contextOnlyTurnCount: number;
 	unmeasuredTurnCount: number;
 	inputTokens: number;
 	outputTokens: number;
@@ -147,10 +148,12 @@ export function hasMeasuredTurnUsage(turn: Pick<TurnUsage, "model" | "steps" | "
 	return turn.steps.some(hasPositiveStepTokens);
 }
 
-/** Aggregates honest token totals, coverage, weighted cache hit rate, and currency-grouped reported costs for Antigravity ACP turns. */
+/** Aggregates honest token totals, 3-way turn coverage (measured, parked context-only, legacy unmeasured), weighted cache hit rate, and currency-grouped reported costs for Antigravity ACP turns. */
 export function summarizeAcpSessionUsage(turns: readonly TurnUsage[]): AcpSessionUsageSummary {
 	let acpTurnCount = 0;
 	let measuredTurnCount = 0;
+	let contextOnlyTurnCount = 0;
+	let unmeasuredTurnCount = 0;
 	let inputTokens = 0;
 	let outputTokens = 0;
 	let cacheReadTokens = 0;
@@ -174,7 +177,11 @@ export function summarizeAcpSessionUsage(turns: readonly TurnUsage[]): AcpSessio
 			costByCurrency.set(currency, (costByCurrency.get(currency) ?? 0) + turn.reportedCost.amount);
 		}
 
-		if (!hasMeasuredTurnUsage(turn)) continue;
+		if (!hasMeasuredTurnUsage(turn)) {
+			if (turn.acpContext !== undefined) contextOnlyTurnCount++;
+			else unmeasuredTurnCount++;
+			continue;
+		}
 		measuredTurnCount++;
 
 		for (const step of turn.steps) {
@@ -203,7 +210,8 @@ export function summarizeAcpSessionUsage(turns: readonly TurnUsage[]): AcpSessio
 	return {
 		acpTurnCount,
 		measuredTurnCount,
-		unmeasuredTurnCount: acpTurnCount - measuredTurnCount,
+		contextOnlyTurnCount,
+		unmeasuredTurnCount,
 		inputTokens,
 		outputTokens,
 		cacheReadTokens,
