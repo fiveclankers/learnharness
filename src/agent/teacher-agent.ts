@@ -2,7 +2,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult } from "./tool-execute.ts";
 import { providerEventObserver } from "./provider-events.ts";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
 import { effectivePromptSegments } from "./prompt-segments.ts";
@@ -201,6 +201,49 @@ function makeQuestionStopper(kind: AgentKind) {
 	};
 }
 
+/** Build the concise recency reminder appended to Gemini/Antigravity teacher
+ *  prompts, naming only visual tools actually enabled for this turn. */
+export function buildGeminiVisualSteerRule(tools?: readonly { name: string }[]): string {
+	const hasVisual = !tools || tools.some((t) => t.name === "visual");
+	const hasDemo = !tools || tools.some((t) => t.name === "demo");
+	const asyncTools = [hasVisual ? "`visual`" : null, hasDemo ? "`demo`" : null].filter(Boolean);
+	const modalities = ["`mermaid`", ...asyncTools];
+	const modalityList =
+		modalities.length === 1
+			? modalities[0]!
+			: modalities.length === 2
+				? `${modalities[0]} or ${modalities[1]}`
+				: `${modalities.slice(0, -1).join(", ")}, or ${modalities.at(-1)}`;
+	const dispatchClause = asyncTools.length > 0 ? ` or dispatch ${asyncTools.join(" / ")}` : "";
+	return (
+		"## Visual intuition check\n\n" +
+		`Before finishing a teaching explanation, pause briefly to check whether a picture (${modalityList}) would make the idea click faster than prose alone. ` +
+		`Proactively emit an inline \`mermaid\` diagram (with \`$LaTeX$\` labels where helpful)${dispatchClause} when geometry, fields, vectors, mechanisms, cycles, biological structures, or baseline curves ($x^2$, $x^3$, $|x|$, $e^x$, $\\ln x$, trig, concavity) carry the intuition. ` +
+		"Skip visuals on pure symbolic or algebraic grinds where a plot adds nothing."
+	);
+}
+
+/** Concise recency reminder appended to Gemini/Antigravity teacher prompts
+ *  when all standard visual tools are enabled. */
+export const GEMINI_VISUAL_STEER_RULE = buildGeminiVisualSteerRule();
+
+/** Returns true only for the teacher agent running on a Google/Gemini model
+ *  (including Gemini models via Antigravity, excluding Claude via Antigravity,
+ *  and not when an explicit test tool registry overrides tools). */
+export function visualSteerApplies(
+	kind: AgentKind,
+	model: Pick<Model<Api>, "id" | "provider">,
+	toolsOverridden = false,
+): boolean {
+	return (
+		kind === "teacher" &&
+		!toolsOverridden &&
+		((model.provider === "antigravity" && !/claude/i.test(model.id)) ||
+			model.provider.includes("google") ||
+			/gemini/i.test(model.id))
+	);
+}
+
 function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: AgentTool<any, any>[], nodeExists?: (nodeId: string) => boolean,
 	practice?: { gate: PracticeGate; graphNodes: PracticeToolContext["graphNodes"] }) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
@@ -211,10 +254,15 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const stopper = makeQuestionStopper(kind);
 	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
+	const visualSteer = visualSteerApplies(kind, engine.model, opts.tools !== undefined);
 	const composedPrompt = opts.promptSwitches
 		? composeInstructions(kind, opts.promptSwitches)
 		: composedInstructions[kind]!;
-	const builtinPrompt = narrationGuard ? `${composedPrompt}\n\n---\n\n${SEND_TO_USER_DELIVERY_RULE}` : composedPrompt;
+	const builtinPrompt = [
+		composedPrompt,
+		...(narrationGuard ? [SEND_TO_USER_DELIVERY_RULE] : []),
+		...(visualSteer ? [buildGeminiVisualSteerRule(tools)] : []),
+	].join("\n\n---\n\n");
 	// Bind native read and preserve the kind/model-aware Claude output gate
 	// before resolving additive plugins. Explicit registries remain caller-owned.
 	const builtinTools = [

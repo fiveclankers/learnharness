@@ -204,3 +204,58 @@ it("pending and signatures keep their meaning: undo to the sent drawing, missed 
   assert.equal(sheets.signature(state), signature, "an eraser that misses everything changes nothing"); assert.equal(sheets.pending(state), false);
   sheets.setColor("#ff0000"); assert.notEqual(sheets.signature(state), signature); assert.equal(sheets.pending(state), true);
 });
+it("penColor and penSize default cleanly, auto-switch tool to pen, publish tool, and persist across sheets", () => {
+  const reasons: PublishReason[] = [];
+  const sheets = new Sheets(reason => reasons.push(reason), () => {});
+  const state = sheets.session("a", "practice");
+  sheets.create(state, blank);
+  assert.equal(sheets.penColor, undefined);
+  assert.equal(sheets.penSize, 1);
+
+  sheets.setTool(state, "hand");
+  reasons.length = 0;
+  sheets.setPenColor(state, "#3b82f6");
+  assert.equal(sheets.penColor, "#3b82f6");
+  assert.equal(state.tool, "pen");
+  assert.deepEqual(reasons, ["tool"]);
+
+  sheets.setTool(state, "eraser");
+  reasons.length = 0;
+  sheets.setPenSize(state, 2.6);
+  assert.equal(sheets.penSize, 2.6);
+  assert.equal(state.tool, "pen");
+  assert.deepEqual(reasons, ["tool"]);
+
+  const other = sheets.session("b", "teaching");
+  sheets.create(other, blank);
+  assert.equal(sheets.penColor, "#3b82f6");
+  assert.equal(sheets.penSize, 2.6);
+
+  sheets.observePoses(state, ["p1"], true);
+  sheets.observePoses(state, ["p1", "p2"]);
+  assert.equal(sheets.penColor, "#3b82f6");
+  assert.equal(sheets.penSize, 2.6);
+});
+it("theme and default ink updates preserve explicit per-stroke colors", () => {
+  const { sheets, state } = fixture("teaching");
+  const defaultStroke: Stroke = { tool: "pen", points: [{ x: 10, y: 10, pressure: .5 }] };
+  const redStroke: Stroke = { tool: "pen", points: [{ x: 30, y: 10, pressure: .5 }], color: "#ef4444", size: 1.7 };
+  sheets.update(state, [defaultStroke, redStroke]);
+  state.draft = { ...state.draft!, palette: "dark" };
+
+  sheets.setInkForPalette("#e5e7eb", "dark");
+  assert.equal(state.draft!.color, "#e5e7eb");
+  assert.equal(state.draft!.strokes[0]!.color, undefined);
+  assert.equal(state.draft!.strokes[1]!.color, "#ef4444");
+  assert.equal(state.draft!.strokes[1]!.size, 1.7);
+
+  sheets.setPalette("#111827", "light", new Map([[state, { id: state.draft!.id, background: "light-bg", backgroundColor: "#ffffff" }]]));
+  assert.equal(state.draft!.color, "#111827");
+  assert.equal(state.draft!.strokes[0]!.color, undefined);
+  assert.equal(state.draft!.strokes[1]!.color, "#ef4444");
+
+  sheets.setColor("#22c55e");
+  assert.equal(state.draft!.color, "#22c55e");
+  assert.equal(state.draft!.strokes[0]!.color, undefined);
+  assert.equal(state.draft!.strokes[1]!.color, "#ef4444");
+});

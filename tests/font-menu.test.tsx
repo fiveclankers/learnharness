@@ -26,11 +26,11 @@ describe("fontMenuResults — the DEFAULT row is a candidate, never a ghost pick
 		assert.deepEqual(fontMenuResults("", families), [null, "Arial", "CMU Serif", "Georgia", "Helvetica Neue", "Menlo"]);
 	});
 
-	it("the default row matches its own identity (source/sans/default), not everything", () => {
+	it("the default row matches its own identity (sf pro text/default), not everything", () => {
 		assert.deepEqual(fontMenuResults("georgia", families), ["Georgia"]);
 		assert.deepEqual(fontMenuResults("menlo", families), ["Menlo"]);
 		// the default row is reachable by search…
-		assert.deepEqual(fontMenuResults("source", families)[0], null);
+		assert.deepEqual(fontMenuResults("sf pro text", families)[0], null);
 		assert.ok(fontMenuResults("default", families).includes(null));
 		// …and drops out of unrelated queries
 		assert.ok(!fontMenuResults("georgia", families).includes(null));
@@ -58,10 +58,15 @@ describe("composeFontFamily — null/blank = the factory family, otherwise verba
 });
 
 describe("the curated dev-browser fallback", () => {
-	it("is the app's knowns + ubiquitous macOS families — and never a fabricated system list member for the factory family", () => {
+	it("is the app's knowns + Apple SF & ubiquitous families — and never a fabricated system list member for the factory family", () => {
 		assert.ok(CURATED_FALLBACK_FONTS.includes("CMU Serif"));
 		assert.ok(CURATED_FALLBACK_FONTS.includes("Georgia"));
 		assert.ok(CURATED_FALLBACK_FONTS.includes("JetBrains Mono"), "the bundled mono is always offered");
+		assert.ok(CURATED_FALLBACK_FONTS.includes("Source Sans 3"), "the bundled sans fallback is always offered");
+		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro"));
+		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro Display"));
+		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro Rounded"));
+		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Mono"));
 		// the factory family lives ONLY as the DEFAULT row — never a
 		// duplicated family row
 		assert.ok(!CURATED_FALLBACK_FONTS.includes(DEFAULT_READING_FONT));
@@ -172,8 +177,8 @@ describe("customFamilyFor — the single-field custom escape (2026-09-26)", () =
 
 	it("a matching family is the better pick — no action row", () => {
 		assert.equal(customFamilyFor("georgia", families), null);
-		// the default row matches too — "source"/"sans"/"default" queries pick it
-		assert.equal(customFamilyFor("source", families), null);
+		// the default row matches too — "sf pro text"/"default" queries pick it
+		assert.equal(customFamilyFor("sf pro text", families), null);
 	});
 
 	it("an empty query is never a custom pick", () => {

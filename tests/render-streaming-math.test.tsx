@@ -74,12 +74,27 @@ for (const [name, surface] of Object.entries(surfaces)) describe(`streaming math
 		assert.equal(complete.body.textContent, "before bold TAIL");
 	});
 
+	it("retains half-open math intervals without incomplete-link corruption", () => {
+		for (const [source, expectedAnnotations] of [
+			["The interval $[0, 1)$ is half-open.", ["[0, 1)"]],
+			[String.raw`Domain $[0, \infty)$ and $[a, b)$`, [String.raw`[0, \infty)`, "[a, b)"]],
+		] as const) {
+			const document = documentFor(surface(source));
+			assert.deepEqual(annotations(document), expectedAnnotations, source);
+			assert.ok(!document.body.textContent.includes("streamdown:incomplete-link"), source);
+			assert.ok(!document.body.innerHTML.includes("streamdown:incomplete-link"), source);
+			assert.ok(!document.body.textContent.includes("[blocked]"), source);
+			assert.equal(document.querySelectorAll(".katex-error").length, 0, source);
+		}
+	});
+
 	it("keeps the other incomplete-Markdown repairs", () => {
 		const bold = documentFor(surface("**bold TAIL"));
 		assert.equal(bold.querySelector("strong")?.textContent, "bold TAIL");
 		const link = documentFor(surface("[partial TAIL"));
 		assert.ok(link.body.textContent.includes("partial TAIL"));
-		assert.ok(link.body.textContent.includes("[blocked]"), "the incomplete-link placeholder is still hardened");
+		assert.ok(!link.body.textContent.includes("[blocked]"), "incomplete link stays literal without streamdown:incomplete-link");
+		assert.ok(!link.body.innerHTML.includes("streamdown:incomplete-link"));
 	});
 
 	it("still removes script/event attributes and blocks javascript links", () => {

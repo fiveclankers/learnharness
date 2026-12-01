@@ -359,10 +359,17 @@ export const streamdownPlugins = {
 } as unknown as PluginConfig;
 
 // Remend's incomplete-HTML heuristic mistakes `<b` in `$a<b$` for a
-// partial tag and deletes the remaining source before math can tokenize.
-// Preserve that text (unfinished prose HTML may show literally); Streamdown's
-// separate sanitization/hardening and all other Markdown repairs stay enabled.
-export const streamdownRemend = { htmlTags: false };
+// partial tag and deletes the remaining source before math can tokenize,
+// and its incomplete-link heuristic mistakes `[` in single-dollar half-open
+// math intervals like `$[0, 1)$` and `$[0, \infty)$` for an unclosed Markdown
+// link and emits literal `](streamdown:incomplete-link)`. In remend@1.3.0, the
+// combined link/image handler only turns off when BOTH `links: false` and
+// `images: false` are set (`links !== false || images !== false`). Preserve
+// that text (unfinished prose HTML and partial links/images show literally);
+// Streamdown's separate sanitization/hardening (`rehype-harden` still blocks
+// `javascript:` links and remote images via `allowedImagePrefixes: []`) and
+// all other Markdown repairs stay enabled.
+export const streamdownRemend = { htmlTags: false, links: false, images: false };
 
 // Model output must not load remote images: a rendered
 // ![x](https://host/?d=...) sends data out with no click. Streamdown's
@@ -397,8 +404,8 @@ export const MessageResponse = memo(
     return (
       <Streamdown
         className={cn(
-          // Source Sans 3 + emphasis-color tokens on every markdown surface
-          // (labels stay JetBrains Mono). Unlayered plain CSS wins over text-sm.
+          // Prose typography + emphasis-color tokens on every markdown surface
+          // (chrome/code use SF Pro / SF Mono). Unlayered plain CSS wins over text-sm.
           "lh-prose size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
           className
         )}

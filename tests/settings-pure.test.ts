@@ -58,7 +58,7 @@ describe("appearanceVars — the mapping the provider applies", () => {
 		assert.equal(vars["--lh-prose-size"], "16px");
 		assert.equal(vars["--lh-heading-weight"], "900");
 		assert.equal(vars["--font-prose"], undefined, "no font override at factory");
-		assert.equal(vars["--font-title"], undefined, "CMU stays");
+		assert.equal(vars["--font-title"], undefined, "SF Pro Display stays");
 	});
 
 	it("JetBrains Mono renders from the bundled face when it is not installed", () => {
@@ -66,6 +66,14 @@ describe("appearanceVars — the mapping the provider applies", () => {
 		assert.equal(
 			vars["--font-prose"],
 			`"JetBrains Mono", var(--font-jetbrains), var(--font-sans3), ui-sans-serif, system-ui, sans-serif`,
+		);
+	});
+
+	it("Source Sans 3 uses the bundled fallback without duplicating var(--font-sans3)", () => {
+		const vars = appearanceVars(resolveAppearance({ fontFamily: "Source Sans 3" }), mocha);
+		assert.equal(
+			vars["--font-prose"],
+			`"Source Sans 3", var(--font-sans3), ui-sans-serif, system-ui, sans-serif`,
 		);
 	});
 

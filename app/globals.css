@@ -31,7 +31,8 @@
 }
 
 /* Palette (owner's hexes): main #141414, raised #1C1C1C, edges #434343.
-   Mono chrome = JetBrains Mono; prose = Source Sans 3; titles = CMU Serif.
+   UI chrome & prose = SF Pro Text; titles = SF Pro Display; code/mono = SF Mono
+   (with bundled Source Sans 3 / JetBrains Mono fallbacks).
    Dark is the default variant (:root) and the `.dark` class on <html>.
    THEMES (theme wave, 2026-11-04): the active theme's colors land as
    inline variables on <html> (app/layout.tsx first paint, then the
@@ -116,12 +117,11 @@
 }
 
 @theme inline {
-	/* Chrome/code = JetBrains Mono; sans surfaces follow the reading font
-	   (Source Sans 3 by default). The loading-face variables attach in
-	   app/layout.tsx. Keep the sans alias pointed at the RUNTIME prose token,
-	   not the loading face, so font-sans also honors Appearance changes. */
-	--font-ui: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
-	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	/* Code = SF Mono (with JetBrains Mono bundled fallback); sans surfaces
+	   follow the reading font (SF Pro Text by default, with Source Sans 3
+	   bundled fallback). --font-ui, --font-prose, and --font-title live in
+	   the NON-inline @theme below so their utilities read runtime tokens. */
+	--font-mono: "SF Mono", var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* The modular type ladder — each size carries its own line-height.
 	   Component sizes must pull from this ladder. (owner, typography
@@ -188,8 +188,8 @@ body {
 }
 
 /* Teaching prose (the markdown renderer's container gets .lh-prose):
-   Source Sans 3 with the size/leading tokens; emphasis color bound to
-   the settings-ready tokens. */
+   SF Pro Text (with Source Sans 3 fallback) and the size/leading tokens;
+   emphasis color bound to the settings-ready tokens. */
 .lh-prose {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
@@ -803,12 +803,14 @@ body {
 	display: none;
 }
 
-/* Runtime font contracts: Appearance overrides the reading family and,
-   independently, whether titles use serif or the reading family. Non-inline
-   utilities read these vars; Source Sans 3 remains the default/loading face. */
+/* Runtime font contracts: SF Pro optical pairing across UI chrome, reading
+   prose, and display titles (Source Sans 3 remains bundled as the offline
+   fallback face). Non-inline utilities read these runtime vars so Appearance
+   overrides (--font-prose / --font-title) take effect without bypassing. */
 @theme {
-	--font-prose: var(--font-sans3), ui-sans-serif, system-ui, sans-serif;
-	--font-title: "lh-cmu", serif;
+	--font-ui: "SF Pro Text", "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+	--font-prose: "SF Pro Text", "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+	--font-title: "SF Pro Display", "SF Pro Text", "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot

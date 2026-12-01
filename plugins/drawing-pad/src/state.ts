@@ -36,6 +36,8 @@ export interface Capture { session: SessionSheet; draft: Draft; signature: strin
 export class Sheets {
   readonly sessions = new Map<string, SessionSheet>();
   color = DEFAULT_DARK_INK_COLOR;
+  penColor: string | undefined = undefined;
+  penSize = 1;
   imageScale = DEFAULT_IMAGE_SCALE;
   private nextId = 0;
   private readonly listeners = new Set<(reason: PublishReason) => void>();
@@ -102,6 +104,16 @@ export class Sheets {
     this.publish("ink");
   }
   setTool(state: SessionSheet, tool: Tool): void { state.tool = tool; this.publish("tool"); }
+  setPenColor(state: SessionSheet, color: string | undefined): void {
+    this.penColor = color;
+    if (state.tool !== "pen") state.tool = "pen";
+    this.publish("tool");
+  }
+  setPenSize(state: SessionSheet, size: number): void {
+    this.penSize = size;
+    if (state.tool !== "pen") state.tool = "pen";
+    this.publish("tool");
+  }
   /** Camera movement is not a content edit and cannot invalidate an acceptance. */
   setPan(state: SessionSheet, pan: SessionSheet["pan"]): void { state.pan = pan; this.publish("camera"); }
   undo(state: SessionSheet): void { if (state.draft?.strokes.length) this.update(state, state.draft.strokes.slice(0, -1)); }

@@ -23,9 +23,10 @@ export function referenceBounds(width: number, height: number): Bounds {
 export function inkBounds(history: readonly Stroke[]): Bounds | undefined {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const stroke of visibleStrokes(history)) {
+    const size = stroke.size ?? 1;
     for (let i = 0; i < stroke.points.length; i++) {
       const a = stroke.points[Math.max(0, i - 1)]!, b = stroke.points[i]!;
-      const radius = strokeWidth(a, b) / 2;
+      const radius = strokeWidth(a, b, size) / 2;
       left = Math.min(left, a.x - radius, b.x - radius); top = Math.min(top, a.y - radius, b.y - radius);
       right = Math.max(right, a.x + radius, b.x + radius); bottom = Math.max(bottom, a.y + radius, b.y + radius);
     }

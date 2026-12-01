@@ -60,3 +60,14 @@ it("erased distant strokes do not expand the crop and Undo restores their bounds
   assert.equal(exportBounds(600, 200, [far, erase]), undefined);
   assert.equal(inkBounds([]), undefined);
 });
+it("inkBounds and exportBounds expand for thick stroke sizes", () => {
+  const heavy: Stroke = { tool: "pen", points: [{ x: 0, y: 0, pressure: 1 }, { x: 100, y: 0, pressure: 1 }], size: 2.6 };
+  const half = (4.5 * 2.6) / 2;
+  assert.deepEqual(inkBounds([heavy]), { x: -half, y: -half, width: (100 + half) - (-half), height: half - (-half) });
+  assert.deepEqual(exportBounds(0, 0, [heavy]), {
+    x: Math.floor(-half - 24),
+    y: Math.floor(-half - 24),
+    width: Math.ceil(100 + half + 24) - Math.floor(-half - 24),
+    height: Math.ceil(half + 24) - Math.floor(-half - 24),
+  });
+});

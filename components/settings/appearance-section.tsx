@@ -108,10 +108,10 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 
 /** The factory reading family — the DEFAULT row's identity (unset =
  *  this). Exported for tests. */
-export const DEFAULT_READING_FONT = "Source Sans 3";
+export const DEFAULT_READING_FONT = "SF Pro Text";
 
 /** The dev-browser fallback list (queryLocalFonts is absent there):
- *  the app's own knowns plus a handful of ubiquitous macOS families,
+ *  the app's own knowns plus Apple SF variants and ubiquitous families,
  *  honestly LABELED as common — never presented as the system's real
  *  list. The factory family is absent: the DEFAULT row is it. Exported
  *  for tests. */
@@ -124,6 +124,11 @@ export const CURATED_FALLBACK_FONTS: readonly string[] = [
 	"Helvetica Neue",
 	"JetBrains Mono",
 	"Menlo",
+	"SF Mono",
+	"SF Pro",
+	"SF Pro Display",
+	"SF Pro Rounded",
+	"Source Sans 3",
 	"Times New Roman",
 	"Trebuchet MS",
 	"Verdana",
@@ -468,7 +473,7 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, codeLigatures: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Session names in serif" testid="row-session-serif">
+			<SettingsRow label="Display font for session names" testid="row-session-serif">
 				<Toggle
 					checked={appearance?.sessionNameSerif ?? true}
 					label="session names serif"

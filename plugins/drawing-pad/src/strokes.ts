@@ -1,11 +1,43 @@
 /** Adapted from hrdkj/learnharness, codex/handwriting-contribution (48dd022).
  * See THIRD-PARTY.md. Coordinates and pressure remain in unrestricted world space. */
 export interface Point { x: number; y: number; pressure: number }
-export interface Stroke { tool: "pen" | "eraser"; points: Point[] }
+export interface Stroke {
+  tool: "pen" | "eraser";
+  points: Point[];
+  /** Explicit hex color for this pen stroke; undefined = theme-adaptive default ink (draft.color). */
+  color?: string;
+  /** Stroke thickness/weight multiplier (default 1). */
+  size?: number;
+}
 export type Tool = Stroke["tool"] | "hand";
 
-export function strokeWidth(a: Point, b: Point): number {
-  return 1.5 + 3 * (a.pressure + b.pressure) / 2;
+export interface PenColorPreset {
+  readonly color: string | undefined;
+  readonly label: string;
+}
+export const PEN_COLORS: readonly PenColorPreset[] = [
+  { color: undefined, label: "Default ink" },
+  { color: "#ef4444", label: "Red ink" },
+  { color: "#3b82f6", label: "Blue ink" },
+  { color: "#22c55e", label: "Green ink" },
+  { color: "#f59e0b", label: "Amber ink" },
+  { color: "#a855f7", label: "Purple ink" },
+];
+
+export interface PenSizePreset {
+  readonly size: number;
+  readonly label: string;
+  readonly dot: number;
+}
+export const PEN_SIZES: readonly PenSizePreset[] = [
+  { size: 0.6, label: "Fine stroke", dot: 4 },
+  { size: 1, label: "Medium stroke", dot: 7 },
+  { size: 1.7, label: "Bold stroke", dot: 10 },
+  { size: 2.6, label: "Heavy stroke", dot: 14 },
+];
+
+export function strokeWidth(a: Point, b: Point, size = 1): number {
+  return (1.5 + 3 * (a.pressure + b.pressure) / 2) * size;
 }
 function pointSegmentDistanceSquared(point: Point, a: Point, b: Point): number {
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -31,9 +63,10 @@ export interface StrokeBounds { left: number; top: number; right: number; bottom
 const bounds = new WeakMap<Stroke, StrokeBounds>();
 function measure(stroke: Stroke): StrokeBounds {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const size = stroke.size ?? 1;
   for (let i = 0; i < stroke.points.length; i++) {
     const a = stroke.points[Math.max(0, i - 1)]!, b = stroke.points[i]!;
-    const radius = strokeWidth(a, b) / 2;
+    const radius = strokeWidth(a, b, size) / 2;
     left = Math.min(left, a.x - radius, b.x - radius); top = Math.min(top, a.y - radius, b.y - radius);
     right = Math.max(right, a.x + radius, b.x + radius); bottom = Math.max(bottom, a.y + radius, b.y + radius);
   }
@@ -63,9 +96,10 @@ function eraserBounds(eraser: Stroke): StrokeBounds {
 const CONTACT = 12 + 1e-6;
 function touchesStroke(stroke: Stroke, eraser: Stroke, pen: StrokeBounds, erase: StrokeBounds): boolean {
   if (pen.left - CONTACT > erase.right || pen.right + CONTACT < erase.left || pen.top - CONTACT > erase.bottom || pen.bottom + CONTACT < erase.top) return false;
+  const size = stroke.size ?? 1;
   for (let i = 0; i < stroke.points.length; i++) {
     const a = stroke.points[Math.max(0, i - 1)]!, b = stroke.points[i]!;
-    const radius = 12 + strokeWidth(a, b) / 2;
+    const radius = 12 + strokeWidth(a, b, size) / 2;
     for (let j = 0; j < eraser.points.length; j++) {
       const c = eraser.points[Math.max(0, j - 1)]!, d = eraser.points[j]!;
       if (segmentDistanceSquared(a, b, c, d) <= radius * radius) return true;
@@ -129,13 +163,13 @@ export function inkSignature(history: readonly Stroke[], color: string): string 
   const visible = visibleStrokes(history);
   return visible.length ? `${color}|${visible.map(strokeId).join(",")}` : "";
 }
-export function paintSegment(context: CanvasRenderingContext2D, a: Point, b: Point, color: string): void {
+export function paintSegment(context: CanvasRenderingContext2D, a: Point, b: Point, color: string, size = 1): void {
   context.globalCompositeOperation = "source-over";
   context.strokeStyle = color;
   context.fillStyle = color;
   context.lineCap = "round";
   context.lineJoin = "round";
-  context.lineWidth = strokeWidth(a, b);
+  context.lineWidth = strokeWidth(a, b, size);
   context.beginPath();
   if (a.x === b.x && a.y === b.y) {
     context.arc(a.x, a.y, context.lineWidth / 2, 0, Math.PI * 2);
@@ -144,8 +178,10 @@ export function paintSegment(context: CanvasRenderingContext2D, a: Point, b: Poi
     context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke();
   }
 }
-export function paintStroke(context: CanvasRenderingContext2D, stroke: Stroke, color: string): void {
-  stroke.points.forEach((point, i) => paintSegment(context, stroke.points[Math.max(0, i - 1)]!, point, color));
+export function paintStroke(context: CanvasRenderingContext2D, stroke: Stroke, fallbackColor: string): void {
+  const color = stroke.color ?? fallbackColor;
+  const size = stroke.size ?? 1;
+  stroke.points.forEach((point, i) => paintSegment(context, stroke.points[Math.max(0, i - 1)]!, point, color, size));
 }
 /** Full repaint of already-resolved visible strokes. Leaves the world
  * transform set, so later segments can be painted on top incrementally. */

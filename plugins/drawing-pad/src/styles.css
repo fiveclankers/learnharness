@@ -7,7 +7,38 @@
   display: flex; width: max-content; max-width: calc(100% - 52px); gap: 6px; align-items: center;
   min-height: 48px; padding: 8px 12px; overflow-x: auto; pointer-events: none;
 }
-.drawing-pad-tools > span { flex: 0 0 auto; pointer-events: auto; }
+.drawing-pad-tools > * { flex: 0 0 auto; pointer-events: auto; }
+.drawing-pad-group {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--border);
+}
+.drawing-pad-swatch, .drawing-pad-size {
+  box-sizing: border-box; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; margin: 0; border-radius: 9999px; cursor: pointer;
+  touch-action: manipulation; background: transparent; border: 1px solid transparent;
+  transition: transform 120ms ease, box-shadow 120ms ease, border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+.drawing-pad-swatch-dot {
+  box-sizing: border-box; display: block; width: 18px; height: 18px; border-radius: 9999px;
+  border: 1.5px solid var(--border); pointer-events: none;
+  transition: box-shadow 120ms ease, border-color 120ms ease;
+}
+.drawing-pad-swatch[aria-pressed="true"] .drawing-pad-swatch-dot {
+  border-color: var(--foreground);
+  box-shadow: 0 0 0 1.5px var(--background), 0 0 0 3px var(--foreground);
+}
+.drawing-pad-size {
+  border-color: var(--border); background: var(--card);
+}
+.drawing-pad-size[aria-pressed="true"] {
+  background: var(--accent, var(--border)); border-color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--foreground);
+}
+.drawing-pad-size-dot { display: block; border-radius: 9999px; pointer-events: none; }
+.drawing-pad-swatch:focus-visible, .drawing-pad-size:focus-visible {
+  outline: 2px solid var(--ring, var(--foreground)); outline-offset: 2px;
+}
+.drawing-pad-swatch:disabled, .drawing-pad-size:disabled { opacity: .4; cursor: default; }
 /* A gesture temporarily locks Undo/Clear, without the repeated opacity change. */
 .drawing-pad-tools[data-gesture-lock] button:disabled { opacity: 1; }
 .drawing-pad-viewport { position: absolute; inset: 0; min-width: 0; min-height: 0; overflow: hidden; }

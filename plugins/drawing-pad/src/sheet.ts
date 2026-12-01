@@ -4,7 +4,7 @@ import { frame } from "./abort.ts";
 import { PEN, ERASER, HAND, UNDO } from "./icons.ts";
 import { referenceFor, mountReference } from "./reference.ts";
 import { referenceBounds, viewOrigin } from "./geometry.ts";
-import { paintSegment, paintStroke, paintStrokes, strokeBounds, visibleStrokes, visibleUnderEraser, type Point, type Stroke } from "./strokes.ts";
+import { PEN_COLORS, PEN_SIZES, paintSegment, paintStroke, paintStrokes, strokeBounds, visibleStrokes, visibleUnderEraser, type Point, type Stroke } from "./strokes.ts";
 import type { PublishReason, SessionSheet, Sheets } from "./state.ts";
 import { appPalette } from "./theme.ts";
 
@@ -79,6 +79,65 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
   const selectHand = () => { if (editable()) sheets.setTool(state, "hand"); };
   const undo = toolButton("Undo", undoHistory, UNDO);
   const clear = toolButton("Clear", () => { if (pointerId === undefined && state.draft) commitHistory([]); });
+  const colorGroup = document.createElement("div");
+  colorGroup.className = "drawing-pad-group";
+  colorGroup.setAttribute("role", "group");
+  colorGroup.setAttribute("aria-label", "Pen color");
+  toolbar.append(colorGroup);
+  const swatches = PEN_COLORS.map(preset => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "drawing-pad-swatch";
+    button.setAttribute("aria-label", preset.label);
+    button.title = preset.label;
+    button.setAttribute("aria-pressed", "false");
+    const dot = document.createElement("span");
+    dot.className = "drawing-pad-swatch-dot";
+    if (preset.color) dot.style.backgroundColor = preset.color;
+    button.append(dot);
+    const select = () => {
+      if (preparing || failure || pointerId !== undefined) return;
+      sheets.setPenColor(state, preset.color);
+    };
+    button.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || event.pointerType === "touch") return;
+      event.preventDefault();
+      select();
+    }, { signal });
+    button.addEventListener("click", select, { signal });
+    colorGroup.append(button);
+    return { preset, button, dot };
+  });
+  const sizeGroup = document.createElement("div");
+  sizeGroup.className = "drawing-pad-group";
+  sizeGroup.setAttribute("role", "group");
+  sizeGroup.setAttribute("aria-label", "Stroke weight");
+  toolbar.append(sizeGroup);
+  const sizes = PEN_SIZES.map(preset => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "drawing-pad-size";
+    button.setAttribute("aria-label", preset.label);
+    button.title = preset.label;
+    button.setAttribute("aria-pressed", "false");
+    const dot = document.createElement("span");
+    dot.className = "drawing-pad-size-dot";
+    dot.style.width = `${preset.dot}px`;
+    dot.style.height = `${preset.dot}px`;
+    button.append(dot);
+    const select = () => {
+      if (preparing || failure || pointerId !== undefined) return;
+      sheets.setPenSize(state, preset.size);
+    };
+    button.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || event.pointerType === "touch") return;
+      event.preventDefault();
+      select();
+    }, { signal });
+    button.addEventListener("click", select, { signal });
+    sizeGroup.append(button);
+    return { preset, button, dot };
+  });
   const sent = new Map<PluginWidgetHandle<PluginButtonProps>, Partial<PluginButtonProps>>();
   const setButton = (handle: PluginWidgetHandle<PluginButtonProps>, props: Pick<PluginButtonProps, "variant" | "disabled">) => {
     const last = sent.get(handle);
@@ -89,9 +148,22 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
     if (disposed) return;
     const draft = state.draft;
     toolbar.setAttribute("aria-label", `Drawing tools. ${state.tool === "pen" ? "Pen" : state.tool === "eraser" ? "Eraser" : "Hand"} selected.`);
-    setButton(pen, { variant: state.tool === "pen" ? "secondary" : "outline", disabled: preparing || !!failure });
-    setButton(eraser, { variant: state.tool === "eraser" ? "secondary" : "outline", disabled: preparing || !!failure });
-    setButton(hand, { variant: state.tool === "hand" ? "secondary" : "outline", disabled: preparing || !!failure });
+    const toolDisabled = preparing || !!failure;
+    setButton(pen, { variant: state.tool === "pen" ? "secondary" : "outline", disabled: toolDisabled });
+    setButton(eraser, { variant: state.tool === "eraser" ? "secondary" : "outline", disabled: toolDisabled });
+    setButton(hand, { variant: state.tool === "hand" ? "secondary" : "outline", disabled: toolDisabled });
+    const defaultInk = draft?.color ?? sheets.color;
+    const activeInk = sheets.penColor ?? defaultInk;
+    for (const { preset, button, dot } of swatches) {
+      if (!preset.color) dot.style.backgroundColor = defaultInk;
+      button.setAttribute("aria-pressed", String(sheets.penColor === preset.color));
+      button.disabled = toolDisabled;
+    }
+    for (const { preset, button, dot } of sizes) {
+      dot.style.backgroundColor = activeInk;
+      button.setAttribute("aria-pressed", String(sheets.penSize === preset.size));
+      button.disabled = toolDisabled;
+    }
     const historyDisabled = preparing || !!failure || pointerId !== undefined || !draft?.strokes.length;
     setButton(undo, { disabled: historyDisabled });
     setButton(clear, { disabled: historyDisabled });
@@ -200,10 +272,17 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
     if (!state.draft || state.tool === "hand") return;
     applyScheduledInk(); syncInk();
     activeDraftId = state.draft.id;
-    active = { tool: (event.buttons & 32) !== 0 ? "eraser" : state.tool, points: [point(event)] };
+    const tool = (event.buttons & 32) !== 0 ? "eraser" : state.tool;
+    active = {
+      tool,
+      points: [point(event)],
+      ...(tool === "pen" && sheets.penColor ? { color: sheets.penColor } : {}),
+      ...(tool === "pen" && sheets.penSize !== 1 ? { size: sheets.penSize } : {}),
+    };
     if (active.tool === "pen" && painted && view) {
       // The dot a full repaint would draw for point 0.
-      paintSegment(inkContext(), active.points[0]!, active.points[0]!, state.draft.color); livePainted = active;
+      paintSegment(inkContext(), active.points[0]!, active.points[0]!, active.color ?? state.draft.color, active.size ?? 1);
+      livePainted = active;
     }
     else if (active.tool === "eraser") syncInk();
     renderChrome();
@@ -240,7 +319,8 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
       if (active && active.tool !== nextTool) flush();
       if (!active) { start(sample); continue; }
       const next = point(sample);
-      if (active.tool === "pen" && active === livePainted) paintSegment(inkContext(), active.points.at(-1)!, next, state.draft.color);
+      if (active.tool === "pen" && active === livePainted)
+        paintSegment(inkContext(), active.points.at(-1)!, next, active.color ?? state.draft.color, active.size ?? 1);
       active.points.push(next);
     }
     const draft = state.draft;
@@ -253,7 +333,8 @@ export function mountSheet(container: HTMLElement, ctx: PluginFrontendContext, s
     if (active && event.type === "pointerup" && event.pointerType !== "pen") {
       const next = point(event);
       // This final segment is otherwise drawn only by a full repaint.
-      if (active.tool === "pen" && active === livePainted && state.draft) paintSegment(inkContext(), active.points.at(-1)!, next, state.draft.color);
+      if (active.tool === "pen" && active === livePainted && state.draft)
+        paintSegment(inkContext(), active.points.at(-1)!, next, active.color ?? state.draft.color, active.size ?? 1);
       active.points.push(next);
     }
     flush(); pointerId = undefined;

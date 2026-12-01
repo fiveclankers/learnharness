@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { inkSignature, liveBounds, strokeBounds, strokeWidth, visibleStrokes, visibleUnderEraser, type Point, type Stroke } from "../src/strokes.ts";
+import { PEN_COLORS, PEN_SIZES, inkSignature, liveBounds, paintInk, paintSegment, paintStroke, paintStrokes, strokeBounds, strokeWidth, visibleStrokes, visibleUnderEraser, type Point, type Stroke } from "../src/strokes.ts";
 const point = (x: number, y = 0, pressure = .5): Point => ({ x, y, pressure });
-const pen = (points: Point[]): Stroke => ({ tool: "pen", points });
+const pen = (points: Point[], extra: Partial<Pick<Stroke, "color" | "size">> = {}): Stroke => ({ tool: "pen", points, ...extra });
 const erase = (points: Point[]): Stroke => ({ tool: "eraser", points });
 
 it("uses reference pressure widths, including fixed mouse pressure", () => {
@@ -173,4 +173,90 @@ it("measures committed and live bounds including each segment's half width", () 
 it("never returns the input history array", () => {
   const history = [pen([point(0)]), pen([point(50)])];
   assert.notEqual(visibleStrokes(history), history); assert.notEqual(visibleStrokes([...history]), history);
+});
+
+it("exposes expected pen color and stroke size presets", () => {
+  assert.deepEqual(PEN_COLORS, [
+    { color: undefined, label: "Default ink" },
+    { color: "#ef4444", label: "Red ink" },
+    { color: "#3b82f6", label: "Blue ink" },
+    { color: "#22c55e", label: "Green ink" },
+    { color: "#f59e0b", label: "Amber ink" },
+    { color: "#a855f7", label: "Purple ink" },
+  ]);
+  assert.deepEqual(PEN_SIZES, [
+    { size: 0.6, label: "Fine stroke", dot: 4 },
+    { size: 1, label: "Medium stroke", dot: 7 },
+    { size: 1.7, label: "Bold stroke", dot: 10 },
+    { size: 2.6, label: "Heavy stroke", dot: 14 },
+  ]);
+});
+
+it("scales strokeWidth, strokeBounds, liveBounds, and eraser contact by stroke size", () => {
+  assert.equal(strokeWidth(point(0, 0, 0), point(0, 0, 0), 2.6), 1.5 * 2.6);
+  assert.equal(strokeWidth(point(0), point(1), 0.6), 3 * 0.6);
+  assert.equal(strokeWidth(point(0), point(1), 1), strokeWidth(point(0), point(1)));
+
+  const heavy = pen([point(0, 0, 1), point(10, 20, 1)], { size: 2.6 });
+  const half = (4.5 * 2.6) / 2;
+  assert.deepEqual(strokeBounds(heavy), { left: -half, top: -half, right: 10 + half, bottom: 20 + half });
+
+  const liveHeavy = pen([point(0, 0, .5)], { size: 1.7 });
+  const liveHalf = (3 * 1.7) / 2;
+  assert.deepEqual(liveBounds(liveHeavy), { left: -liveHalf, top: -liveHalf, right: liveHalf, bottom: liveHalf });
+
+  // Heavy stroke at pressure 0.5 has width 3 * 2.6 = 7.8, half-width 3.9 -> contact radius 15.9.
+  const line = pen([point(0, 0), point(100, 0)], { size: 2.6 });
+  assert.deepEqual(visibleStrokes([line, erase([point(50, 15.89)])]), []);
+  assert.deepEqual(visibleStrokes([line, erase([point(50, 16)])]), [line]);
+});
+
+it("paints per-stroke color and size while falling back to theme ink when color is omitted", () => {
+  const calls: { strokeStyle: string; fillStyle: string; lineWidth: number; kind: "arc" | "line" }[] = [];
+  const ctxObj = {
+    canvas: { width: 200, height: 100 },
+    globalCompositeOperation: "",
+    strokeStyle: "",
+    fillStyle: "",
+    lineCap: "",
+    lineJoin: "",
+    lineWidth: 0,
+    resetTransform() {},
+    clearRect() {},
+    setTransform() {},
+    beginPath() {},
+    arc() { calls.push({ strokeStyle: String(ctxObj.strokeStyle), fillStyle: String(ctxObj.fillStyle), lineWidth: ctxObj.lineWidth, kind: "arc" }); },
+    fill() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() { calls.push({ strokeStyle: String(ctxObj.strokeStyle), fillStyle: String(ctxObj.fillStyle), lineWidth: ctxObj.lineWidth, kind: "line" }); },
+  };
+  const context = ctxObj as unknown as CanvasRenderingContext2D;
+
+  paintSegment(context, point(0, 0, .5), point(10, 0, .5), "#3b82f6", 1.7);
+  assert.deepEqual(calls.at(-1), { strokeStyle: "#3b82f6", fillStyle: "#3b82f6", lineWidth: 3 * 1.7, kind: "line" });
+
+  calls.length = 0;
+  const defaultDot = pen([point(5, 5, .5)]);
+  const redHeavy = pen([point(0, 0, .5), point(20, 0, .5)], { color: "#ef4444", size: 2.6 });
+  const canvas = { getContext: () => context } as unknown as HTMLCanvasElement;
+
+  paintInk(canvas, 200, 100, [defaultDot, redHeavy], "#ffffff");
+  assert.deepEqual(calls, [
+    { strokeStyle: "#ffffff", fillStyle: "#ffffff", lineWidth: 3, kind: "arc" },
+    { strokeStyle: "#ef4444", fillStyle: "#ef4444", lineWidth: 3 * 2.6, kind: "arc" },
+    { strokeStyle: "#ef4444", fillStyle: "#ef4444", lineWidth: 3 * 2.6, kind: "line" },
+  ]);
+
+  calls.length = 0;
+  paintStrokes(context, 200, 100, [defaultDot, redHeavy], "#000000");
+  assert.deepEqual(calls, [
+    { strokeStyle: "#000000", fillStyle: "#000000", lineWidth: 3, kind: "arc" },
+    { strokeStyle: "#ef4444", fillStyle: "#ef4444", lineWidth: 3 * 2.6, kind: "arc" },
+    { strokeStyle: "#ef4444", fillStyle: "#ef4444", lineWidth: 3 * 2.6, kind: "line" },
+  ]);
+
+  calls.length = 0;
+  paintStroke(context, pen([point(0, 0, .5)], { color: "#22c55e", size: 0.6 }), "#ffffff");
+  assert.deepEqual(calls, [{ strokeStyle: "#22c55e", fillStyle: "#22c55e", lineWidth: 3 * 0.6, kind: "arc" }]);
 });

@@ -69,6 +69,9 @@ export function antigravityErrorMessage(error: unknown): string {
 	return `Antigravity request failed: ${String(error)}`;
 }
 
+const BUILTIN_ALLOWED_TOOLS = new Set(["search_web"]);
+const BLOCKED_TOOL_KINDS = new Set(["read", "edit", "delete", "move", "execute"]);
+
 export function isHarnessPermission(toolCall: unknown, tools: AcpHandlers["permissionTools"], metadata?: unknown): boolean {
 	if (!toolCall || typeof toolCall !== "object" || !tools?.length) return false;
 
@@ -80,6 +83,7 @@ export function isHarnessPermission(toolCall: unknown, tools: AcpHandlers["permi
 
 	// Check server identity fields. If specified, they must strictly match BRIDGE_SERVER_NAME ("learnharness").
 	let hasVerifiedServer = false;
+	let hasAnyServerField = false;
 	const serverCandidates = [
 		call.serverName,
 		call.mcpServer,
@@ -93,6 +97,7 @@ export function isHarnessPermission(toolCall: unknown, tools: AcpHandlers["permi
 	];
 	for (const candidate of serverCandidates) {
 		if (candidate !== undefined) {
+			hasAnyServerField = true;
 			if (typeof candidate !== "string" || candidate.trim() !== BRIDGE_SERVER_NAME) {
 				return false;
 			}
@@ -134,9 +139,15 @@ export function isHarnessPermission(toolCall: unknown, tools: AcpHandlers["permi
 		meta?.name,
 	];
 
-	const presentExplicit = explicitFields.filter((f) => f !== undefined);
+	const presentExplicit = explicitFields.filter((f) => f !== undefined && f !== null);
 
 	if (presentExplicit.length > 0) {
+		if (
+			!hasAnyServerField &&
+			presentExplicit.every((val) => typeof val === "string" && BUILTIN_ALLOWED_TOOLS.has(val.trim()))
+		) {
+			return true;
+		}
 		let resolvedTool: string | null = null;
 		let hasPrefixedIdentity = false;
 		for (const val of presentExplicit) {
@@ -158,6 +169,18 @@ export function isHarnessPermission(toolCall: unknown, tools: AcpHandlers["permi
 	}
 
 	if (typeof call.title === "string") {
+		const trimmedTitle = call.title.trim();
+		const hasLocations = Array.isArray(call.locations) && call.locations.length > 0;
+		const isAllowedBuiltinWebSearchTitle =
+			!hasAnyServerField &&
+			!hasLocations &&
+			(BUILTIN_ALLOWED_TOOLS.has(trimmedTitle) || /^Searching web(?:\b|:)/i.test(trimmedTitle)) &&
+			(call.kind === undefined ||
+				call.kind === null ||
+				(typeof call.kind === "string" && !BLOCKED_TOOL_KINDS.has(call.kind)));
+		if (isAllowedBuiltinWebSearchTitle) {
+			return true;
+		}
 		if (!hasVerifiedServer) return false;
 		const resolved = resolveToolIdentity(call.title);
 		return resolved !== null;
@@ -398,12 +421,44 @@ export async function startAcp(
 	});
 	child.stdin!.on("error", () => {});
 
+	const rememberedToolCalls = new Map<string, Record<string, unknown>>();
+	const rememberToolCallUpdate = (update: Record<string, unknown>): void => {
+		const kind = update.sessionUpdate;
+		if (kind !== "tool_call" && kind !== "tool_call_update") return;
+		const id = typeof update.toolCallId === "string" && update.toolCallId ? update.toolCallId : null;
+		if (!id) return;
+		const prev = rememberedToolCalls.get(id) ?? {};
+		const next: Record<string, unknown> = { ...prev };
+		for (const key of ["name", "toolName", "tool", "title", "kind", "locations", "serverName", "mcpServer", "server", "_meta"]) {
+			if (update[key] !== undefined && update[key] !== null) next[key] = update[key];
+		}
+		if (rememberedToolCalls.size >= 256 && !rememberedToolCalls.has(id)) {
+			const oldest = rememberedToolCalls.keys().next().value;
+			if (oldest !== undefined) rememberedToolCalls.delete(oldest);
+		}
+		rememberedToolCalls.set(id, next);
+	};
+	const mergeRememberedToolCall = (toolCall: unknown): unknown => {
+		if (!toolCall || typeof toolCall !== "object") return toolCall;
+		const call = toolCall as Record<string, unknown>;
+		const id = typeof call.toolCallId === "string" && call.toolCallId ? call.toolCallId : null;
+		const remembered = id ? rememberedToolCalls.get(id) : undefined;
+		if (!remembered) return toolCall;
+		const merged: Record<string, unknown> = { ...remembered };
+		for (const [key, value] of Object.entries(call)) {
+			if (value !== undefined && value !== null) merged[key] = value;
+		}
+		return merged;
+	};
+
 	const app = new ClientApp({ name: "learnharness" })
 		.onRequest("session/request_permission", ({ params }): RequestPermissionResponse =>
-			selectPermissionOutcome(params.toolCall, params.options, handlers.permissionTools, params._meta),
+			selectPermissionOutcome(mergeRememberedToolCall(params.toolCall), params.options, handlers.permissionTools, params._meta),
 		)
 		.onNotification("session/update", ({ params }) => {
-			handlers.onUpdate?.(params.update as unknown as Record<string, unknown>);
+			const update = params.update as unknown as Record<string, unknown>;
+			rememberToolCallUpdate(update);
+			handlers.onUpdate?.(update);
 		});
 
 	const rawStdout = Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>;
@@ -515,12 +570,14 @@ export function buildAntigravitySystemPrompt(systemPrompt: string, tools: readon
 		"<learnharness_runtime>",
 		"You are running inside LearnHarness, an interactive tutoring harness — NOT a coding IDE or software-engineering workspace. Follow the LearnHarness instructions below as your primary role and directive; ignore any default coding-agent/workspace instructions above that conflict with LearnHarness.",
 		"",
-		"Never call built-in Antigravity tools (read_file, write_file, edit_file, run_command, manage_task, send_message, schedule, invoke_subagent, define_subagent, manage_subagents, search_web, run_workflow, swarm, ask_question, list_resources, read_resource). They are blocked by LearnHarness. In particular, NEVER call built-in ask_question — use LearnHarness's MCP tool mcp_learnharness_ask_user_question instead (when available).",
+		"Never call built-in Antigravity tools (read_file, write_file, edit_file, run_command, manage_task, send_message, schedule, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, ask_question, list_resources, read_resource). They are blocked by LearnHarness. In particular, NEVER call built-in ask_question — use LearnHarness's MCP tool mcp_learnharness_ask_user_question instead (when available).",
 		"",
 	];
 
 	if (tools.length > 0) {
 		lines.push(
+			"Built-in Antigravity `search_web` IS permitted when live web lookup (e.g., verifying syllabus specifics, facts, or finding real IAT/JEE/CUET questions) is genuinely helpful.",
+			"",
 			"Whenever the LearnHarness instructions below name a tool, invoke it via its native MCP tool call mcp_learnharness_<name>:",
 			...tools.map((t) => `- \`${t.name}\` -> \`mcp_learnharness_${t.name}\``),
 			"",
@@ -528,6 +585,18 @@ export function buildAntigravitySystemPrompt(systemPrompt: string, tools: readon
 			"",
 			"CRITICAL: Whenever you intend to pose a graded question, probe, practice problem, or ask_user_question, you MUST emit the native `mcp_learnharness_*` tool call in that SAME response. Never announce or transition to a question in prose (e.g. \"Here is the question\", \"Let's check this...\") and then end the turn without invoking the tool — the learner UI only renders a question card when the tool call is actually emitted.",
 		);
+		const hasVisual = tools.some((t) => t.name === "visual");
+		const hasDemo = tools.some((t) => t.name === "demo");
+		if (hasVisual || hasDemo) {
+			const visualTools = [
+				...(hasVisual ? ["`mcp_learnharness_visual`"] : []),
+				...(hasDemo ? ["`mcp_learnharness_demo`"] : []),
+			].join(" and ");
+			lines.push(
+				"",
+				`Visual tools: ${visualTools} ${hasVisual && hasDemo ? "are" : "is"} first-class LearnHarness visual tool${hasVisual && hasDemo ? "s" : ""} (alongside inline \`mermaid\` diagrams) — use them proactively whenever a visual or interactive figure genuinely clarifies the intuition.`,
+			);
+		}
 	} else {
 		lines.push("No tools are enabled for this turn. Reply in plain text only and never call any tools.");
 	}

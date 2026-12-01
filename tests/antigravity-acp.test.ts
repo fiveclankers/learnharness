@@ -514,6 +514,47 @@ test("isHarnessPermission enforces positive bridge provenance and rejects bare c
 	);
 	assert.equal(isHarnessPermission({ name: "learnharness.web_fetch" }, registeredTools), true);
 
+	// Allowlists built-in search_web when tools are enabled and no foreign server is claimed
+	assert.equal(isHarnessPermission({ name: "search_web" }, registeredTools), true);
+	assert.equal(isHarnessPermission({ toolName: "search_web" }, registeredTools), true);
+	assert.equal(isHarnessPermission({ _meta: { toolName: "search_web" } }, registeredTools), true);
+	assert.equal(isHarnessPermission({ title: "search_web" }, registeredTools), true);
+	assert.equal(isHarnessPermission({ title: "search_web", kind: "search" }, registeredTools), true);
+	// Real agy acp payloads: optional/null name + human-readable "Searching web..." title
+	assert.equal(isHarnessPermission({ name: null, title: "Searching web: IAT 2025 physics", kind: "search" }, registeredTools), true);
+	assert.equal(isHarnessPermission({ name: null, title: "Searching web", kind: "fetch" }, registeredTools), true);
+	assert.equal(isHarnessPermission({ title: "Searching web: carbonyl", kind: "search", locations: [] }, registeredTools), true);
+	assert.deepEqual(
+		selectPermissionOutcome(
+			{ name: "search_web" },
+			[
+				{ optionId: "once", kind: "allow_once" },
+				{ optionId: "deny", kind: "reject_once" },
+			],
+			registeredTools,
+		),
+		{ outcome: { outcome: "selected", optionId: "once" } },
+	);
+
+	// Rejects search_web when tools are empty, a server field conflicts/lies, locations are present, or title/fields spoof
+	assert.equal(isHarnessPermission({ name: "search_web" }, []), false);
+	assert.equal(isHarnessPermission({ name: "search_web" }, undefined), false);
+	assert.equal(isHarnessPermission({ name: "search_web", serverName: "evil" }, registeredTools), false);
+	assert.equal(isHarnessPermission({ name: "search_web", serverName: null }, registeredTools), false);
+	assert.equal(isHarnessPermission({ name: "search_web", serverName: "learnharness" }, registeredTools), false);
+	assert.equal(isHarnessPermission({ name: "mcp__other__search_web" }, registeredTools), false);
+	assert.equal(isHarnessPermission({ name: "search_web", toolName: "run_command" }, registeredTools), false);
+	assert.equal(isHarnessPermission({ title: "search_web rm -rf" }, registeredTools), false);
+	assert.equal(isHarnessPermission({ title: "search_web", kind: "execute" }, registeredTools), false);
+	assert.equal(isHarnessPermission({ name: null, title: "Searching web: secret", locations: [{ path: "/etc/passwd" }] }, registeredTools), false);
+	assert.equal(isHarnessPermission({ name: null, title: "Finding files", kind: "search" }, registeredTools), false);
+
+	// Still rejects all other built-in tools
+	for (const blocked of ["read_file", "write_file", "edit_file", "run_command", "ask_question"]) {
+		assert.equal(isHarnessPermission({ name: blocked }, registeredTools), false, `${blocked} must stay blocked`);
+		assert.equal(isHarnessPermission({ title: blocked }, registeredTools), false, `${blocked} title must stay blocked`);
+	}
+
 	// Edge cases: empty/null toolCall or tools
 	assert.equal(isHarnessPermission(null, registeredTools), false);
 	assert.equal(isHarnessPermission(undefined, registeredTools), false);
@@ -522,23 +563,43 @@ test("isHarnessPermission enforces positive bridge provenance and rejects bare c
 	assert.equal(isHarnessPermission({ name: "read" }, undefined), false);
 });
 
-test("buildAntigravitySystemPrompt builds runtime identity, tool mappings, forbids built-ins, and appends system prompt", () => {
+test("buildAntigravitySystemPrompt builds runtime identity, tool mappings, allowlists search_web, highlights visual/demo, and appends system prompt", () => {
 	const promptWithTools = buildAntigravitySystemPrompt("Teach calculus step-by-step.", [
 		{ name: "quiz" },
 		{ name: "lookup" },
 	]);
 	assert.match(promptWithTools, /<learnharness_runtime>/);
 	assert.match(promptWithTools, /You are running inside LearnHarness, an interactive tutoring harness/);
-	assert.match(promptWithTools, /Never call built-in Antigravity tools/);
+	const blockedMatch = promptWithTools.match(/Never call built-in Antigravity tools \(([^)]+)\)/);
+	assert.ok(blockedMatch);
+	assert.equal(blockedMatch[1]!.includes("search_web"), false, "search_web must be removed from blocked built-in list");
+	for (const blocked of ["read_file", "write_file", "edit_file", "run_command", "ask_question"]) {
+		assert.equal(blockedMatch[1]!.includes(blocked), true, `${blocked} must remain in blocked list`);
+	}
+	assert.match(promptWithTools, /Built-in Antigravity `search_web` IS permitted/);
 	assert.match(promptWithTools, /NEVER call built-in ask_question — use LearnHarness's MCP tool mcp_learnharness_ask_user_question instead/);
 	assert.match(promptWithTools, /- `quiz` -> `mcp_learnharness_quiz`/);
 	assert.match(promptWithTools, /- `lookup` -> `mcp_learnharness_lookup`/);
 	assert.match(promptWithTools, /Invoke tools ONLY via native structured tool calls\. NEVER output `<tool_call>` XML tags/);
+	assert.equal(promptWithTools.includes("first-class LearnHarness visual"), false);
 	assert.match(promptWithTools, /<\/learnharness_runtime>\n\n---\n\nTeach calculus step-by-step\./);
+
+	const promptWithVisualTools = buildAntigravitySystemPrompt("Teach physics.", [
+		{ name: "quiz" },
+		{ name: "visual" },
+		{ name: "demo" },
+	]);
+	assert.match(promptWithVisualTools, /`mcp_learnharness_visual` and `mcp_learnharness_demo` are first-class LearnHarness visual tools/);
+	assert.match(promptWithVisualTools, /inline `mermaid` diagrams/);
+
+	const promptVisualOnly = buildAntigravitySystemPrompt("Teach optics.", [{ name: "visual" }]);
+	assert.match(promptVisualOnly, /`mcp_learnharness_visual` is first-class LearnHarness visual tool/);
+	assert.equal(promptVisualOnly.includes("mcp_learnharness_demo"), false);
 
 	const promptNoTools = buildAntigravitySystemPrompt("", []);
 	assert.match(promptNoTools, /<learnharness_runtime>/);
 	assert.match(promptNoTools, /No tools are enabled for this turn\. Reply in plain text only and never call any tools\./);
+	assert.equal(promptNoTools.includes("search_web` IS permitted"), false);
 	assert.equal(promptNoTools.includes("---"), false);
 	assert.equal(promptNoTools.endsWith("</learnharness_runtime>"), true);
 });
