@@ -88,7 +88,7 @@ test("KeysSection renders AntigravityConnection inside group-subscriptions and t
 	assert.deepEqual(seen[1]?.body, { action: "refresh" });
 });
 
-test("ModelMenuList and StatsBar show CLI billing for Antigravity while retaining catalog context window", () => {
+test("ModelMenuList and StatsBar show Antigravity billing label while retaining catalog context window", () => {
 	const model: ModelCatalogEntry = {
 		id: "gemini-2.5-pro",
 		name: "Gemini 2.5 Pro",
@@ -120,7 +120,7 @@ test("ModelMenuList and StatsBar show CLI billing for Antigravity while retainin
 			<StatsBar turns={[turn]} pricing={{ cost: 0, unpriced: 1, turnCosts: { t1: null } }} />
 		</InteractionLayersProvider>,
 	);
-	assert.match(statsHtml, /data-testid="stats-cost">CLI<\/span>/);
+	assert.match(statsHtml, /data-testid="stats-cost">Antigravity<\/span>/);
 });
 
 test("Antigravity HTTP handlers require same-origin header and handle missing browser token safely", async () => {

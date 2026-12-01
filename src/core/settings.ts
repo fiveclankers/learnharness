@@ -418,6 +418,8 @@ export const DISCLOSURES = {
 export type DisclosureKind = keyof typeof DISCLOSURES;
 export const DISCLOSURE_KINDS = Object.keys(DISCLOSURES) as DisclosureKind[];
 
+export const DEFAULT_READING_FONT = "SF Pro";
+
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
 export interface AppearanceSettings {
 	/** The active theme id (core/themes.ts presets or a custom file under
@@ -439,7 +441,7 @@ export interface AppearanceSettings {
 	proseFontSize?: number;
 	/** Permit normal font ligatures in code (including inline code and code editors). Default false; prose is unaffected. */
 	codeLigatures?: boolean;
-	/** Session names in CMU Serif (default true — today's look). */
+	/** Session names use the interface font when enabled and the reading font otherwise. */
 	sessionNameSerif?: boolean;
 	/** Single-line monospace rows in the session sidebar. Default false. */
 	compactSessionList?: boolean;

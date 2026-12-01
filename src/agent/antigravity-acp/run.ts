@@ -11,6 +11,7 @@ import {
 	type Usage,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
+import type { LhMessage } from "../../core/native-messages.ts";
 import { PARKED_TOOL_TIMEOUT_MS } from "./constants.ts";
 import {
 	normalizeBridgeToolName,
@@ -27,9 +28,12 @@ export interface RunSession {
 	dispose(): void;
 }
 
+export type StepWriterMessage = AssistantMessage &
+	Pick<LhMessage, "cliContextWindow" | "acpContextUsed" | "acpUsageReported" | "acpCost">;
+
 export class StepWriter {
 	readonly out: AssistantMessageEventStream = createAssistantMessageEventStream();
-	readonly partial: AssistantMessage;
+	readonly partial: StepWriterMessage;
 	private openBlock?: { kind: "text" | "thinking"; index: number };
 	private _ended = false;
 	private endCallbacks: Array<() => void> = [];
@@ -121,9 +125,49 @@ export class StepWriter {
 	}
 
 	usage(usage: Partial<Omit<Usage, "cost" | "totalTokens">>): void {
+		if (this._ended) return;
 		const u = this.partial.usage;
-		Object.assign(u, usage);
+		if (this.partial.acpUsageReported) {
+			if (usage.input !== undefined) u.input += usage.input;
+			if (usage.output !== undefined) u.output += usage.output;
+			if (usage.cacheRead !== undefined) u.cacheRead += usage.cacheRead;
+			if (usage.cacheWrite !== undefined) u.cacheWrite += usage.cacheWrite;
+			if (usage.cacheWrite1h !== undefined) u.cacheWrite1h = (u.cacheWrite1h ?? 0) + usage.cacheWrite1h;
+			if (usage.reasoning !== undefined) u.reasoning = (u.reasoning ?? 0) + usage.reasoning;
+			if (usage.imageOutput !== undefined) u.imageOutput = (u.imageOutput ?? 0) + usage.imageOutput;
+		} else {
+			Object.assign(u, usage);
+			this.partial.acpUsageReported = true;
+		}
 		u.totalTokens = u.input + u.output + u.cacheRead + u.cacheWrite;
+	}
+
+	contextUsage(ctx: { used?: number; size?: number }): void {
+		if (this._ended) return;
+		if (ctx.used !== undefined && Number.isFinite(ctx.used) && ctx.used >= 0) {
+			this.partial.acpContextUsed = ctx.used;
+		}
+		if (ctx.size !== undefined && Number.isSafeInteger(ctx.size) && ctx.size > 0) {
+			this.partial.cliContextWindow = ctx.size;
+		}
+	}
+
+	cost(cost: { amount: number; currency: string }): void {
+		if (this._ended) return;
+		if (!Number.isFinite(cost.amount) || cost.amount < 0 || !cost.currency.trim()) return;
+		const prev = this.partial.acpCost;
+		if (prev) {
+			if (prev.currency === cost.currency) {
+				this.partial.acpCost = {
+					amount: Number((prev.amount + cost.amount).toPrecision(12)),
+					currency: cost.currency,
+				};
+			} else {
+				delete this.partial.acpCost;
+			}
+		} else {
+			this.partial.acpCost = { amount: cost.amount, currency: cost.currency };
+		}
 	}
 
 	done(reason: "stop" | "length" | "toolUse"): void {
@@ -278,6 +322,8 @@ export class AntigravityRun {
 	private unsurfaced: CallRecord[] = [];
 	private buffered: Array<{ kind: "text" | "thinking"; delta: string }> = [];
 	private bufferedUsage?: Partial<Omit<Usage, "cost" | "totalTokens">>;
+	private bufferedCost?: { amount: number; currency: string };
+	private pendingContext?: { used?: number; size?: number };
 	private turnText = "";
 	private turnThinking = "";
 	private droppedToolRetries = 0;
@@ -362,6 +408,9 @@ export class AntigravityRun {
 		this.turnThinking = "";
 		this.droppedToolRetries = 0;
 		this.parkOffer = onParkOffer;
+		if (this.pendingContext) {
+			writer.contextUsage(this.pendingContext);
+		}
 	}
 
 	text(delta: string): void {
@@ -383,10 +432,46 @@ export class AntigravityRun {
 	}
 
 	usage(usage: Partial<Omit<Usage, "cost" | "totalTokens">>): void {
+		if (this.closed) return;
 		if (this.writer && !this.writer.ended) {
 			this.writer.usage(usage);
 		} else {
 			this.bufferedUsage = { ...this.bufferedUsage, ...usage };
+		}
+	}
+
+	contextUsage(ctx: { used?: number; size?: number }): void {
+		if (this.closed || this.state === "idle") return;
+		const next: { used?: number; size?: number } = { ...this.pendingContext };
+		if (ctx.used !== undefined && Number.isFinite(ctx.used) && ctx.used >= 0) {
+			next.used = ctx.used;
+		}
+		if (ctx.size !== undefined && Number.isSafeInteger(ctx.size) && ctx.size > 0) {
+			next.size = ctx.size;
+		}
+		if (next.used === undefined && next.size === undefined) return;
+		this.pendingContext = next;
+		if (this.writer && !this.writer.ended) {
+			this.writer.contextUsage(next);
+		}
+	}
+
+	cost(cost: { amount: number; currency: string }): void {
+		if (this.closed) return;
+		if (!Number.isFinite(cost.amount) || cost.amount < 0 || !cost.currency.trim()) return;
+		if (this.writer && !this.writer.ended) {
+			this.writer.cost(cost);
+		} else if (this.bufferedCost) {
+			if (this.bufferedCost.currency === cost.currency) {
+				this.bufferedCost = {
+					amount: Number((this.bufferedCost.amount + cost.amount).toPrecision(12)),
+					currency: cost.currency,
+				};
+			} else {
+				this.bufferedCost = undefined;
+			}
+		} else {
+			this.bufferedCost = { amount: cost.amount, currency: cost.currency };
 		}
 	}
 
@@ -662,6 +747,9 @@ export class AntigravityRun {
 		}
 		const nonSystem = messages.filter((m) => m.role !== "system");
 		const appended = nonSystem.slice(this.seenKeys.length) as UserMessage[];
+		this.bufferedUsage = undefined;
+		this.bufferedCost = undefined;
+		this.pendingContext = undefined;
 		this.attach(writer, messages, background, onParkOffer);
 		try {
 			this.session.start(renderUserMessages(appended, { images }));
@@ -682,9 +770,16 @@ export class AntigravityRun {
 			}
 		}
 		this.buffered = [];
+		if (this.pendingContext) {
+			this.writer.contextUsage(this.pendingContext);
+		}
 		if (this.bufferedUsage) {
 			this.writer.usage(this.bufferedUsage);
 			this.bufferedUsage = undefined;
+		}
+		if (this.bufferedCost) {
+			this.writer.cost(this.bufferedCost);
+			this.bufferedCost = undefined;
 		}
 	}
 
@@ -717,6 +812,8 @@ export class AntigravityRun {
 			this.clearCancellation();
 			this.terminalStopReason = null;
 			this.bufferedUsage = undefined;
+			this.bufferedCost = undefined;
+			this.pendingContext = undefined;
 			this.turnText = "";
 			this.turnThinking = "";
 			this.droppedToolRetries = 0;
@@ -744,6 +841,8 @@ export class AntigravityRun {
 		this.generation += 1;
 		this.initController.abort("closed");
 		this.bufferedUsage = undefined;
+		this.bufferedCost = undefined;
+		this.pendingContext = undefined;
 		clearTimeout(this.idleTimer);
 		this.idleTimer = undefined;
 		clearTimeout(this.surfaceTimer);

@@ -5,7 +5,7 @@ import { chatStore } from "../src/store/chats.ts";
 import { graphStore } from "../src/store/graph.ts";
 import { PATHS, SOURCES_FILE } from "../config.ts";
 import { callCost, jobCost, sessionCost, turnCost } from "../src/server/pricing.ts";
-import { sumSteps } from "../src/core/prices.ts";
+import { hasMeasuredTurnUsage, isAntigravityTurn, sessionCacheHitRate, summarizeAcpSessionUsage, sumSteps } from "../src/core/prices.ts";
 import type { CallUsage, ExtractionRunUsage, JobRecord, TurnUsage } from "../src/core/contracts.ts";
 
 const call = (over: Partial<CallUsage> = {}): CallUsage => ({
@@ -111,4 +111,93 @@ test("appendSourceUsage: idempotent; reimport keeps history; absent source is a 
 		if (backup) fs.writeFileSync(SOURCES_FILE, backup);
 		else fs.rmSync(SOURCES_FILE, { force: true });
 	}
+});
+
+test("summarizeAcpSessionUsage: measured vs legacy all-zero, partial coverage, reasoning not double-counted, weighted cache hit rate, reported costs", () => {
+	const agyTurn = (id: string, over: Partial<TurnUsage> = {}): TurnUsage => ({
+		id,
+		messageId: `m_${id}`,
+		at: "2026-12-01T00:00:00Z",
+		model: "antigravity:gemini-2.5-pro",
+		steps: [call({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 })],
+		...over,
+	});
+	const apiTurn: TurnUsage = {
+		id: "api_1",
+		messageId: "m_api_1",
+		at: "2026-12-01T00:00:00Z",
+		model: "openai:gpt-5",
+		steps: [call({ inputTokens: 500, outputTokens: 100 })],
+	};
+
+	assert.equal(isAntigravityTurn(agyTurn("a")), true);
+	assert.equal(isAntigravityTurn(apiTurn), false);
+	assert.equal(hasMeasuredTurnUsage(apiTurn), true);
+	assert.equal(hasMeasuredTurnUsage({ ...apiTurn, steps: [] }), false);
+
+	// Legacy all-zero Antigravity turn without acpUsageReported is unmeasured.
+	const legacyZero = agyTurn("legacy_zero");
+	assert.equal(hasMeasuredTurnUsage(legacyZero), false);
+	// Explicit-zero ACP turn (acpUsageReported: true) IS measured.
+	const explicitZero = agyTurn("explicit_zero", { acpUsageReported: true });
+	assert.equal(hasMeasuredTurnUsage(explicitZero), true);
+	// Legacy salvaged positive-token turn without acpUsageReported counts as measured.
+	const legacySalvaged = agyTurn("legacy_pos", {
+		steps: [call({ inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 3_000, cacheWriteTokens: 0, reasoningTokens: 200 })],
+	});
+	assert.equal(hasMeasuredTurnUsage(legacySalvaged), true);
+
+	const zeroSummary = summarizeAcpSessionUsage([legacyZero, apiTurn]);
+	assert.deepEqual(zeroSummary, {
+		acpTurnCount: 1,
+		measuredTurnCount: 0,
+		unmeasuredTurnCount: 1,
+		inputTokens: 0,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheWriteTokens: 0,
+		reasoningTokens: 0,
+		totalTokens: 0,
+		cacheHitRate: null,
+		reportedCosts: [],
+	});
+
+	// Partial coverage + reasoning inside output (never double-counted) + weighted cache hit rate.
+	const measuredTurn2 = agyTurn("measured_2", {
+		acpUsageReported: true,
+		steps: [call({ inputTokens: 2_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 1_000, reasoningTokens: 400 })],
+		reportedCost: { amount: 0.015, currency: "USD" },
+	});
+	const measuredTurn1 = { ...legacySalvaged, reportedCost: { amount: 0.025, currency: "usd" } };
+	const eurTurn = agyTurn("eur_turn", {
+		acpUsageReported: true,
+		steps: [call({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 })],
+		reportedCost: { amount: 0.03, currency: "EUR" },
+	});
+
+	const partial = summarizeAcpSessionUsage([legacyZero, measuredTurn1, measuredTurn2, eurTurn, apiTurn]);
+	assert.equal(partial.acpTurnCount, 4);
+	assert.equal(partial.measuredTurnCount, 3);
+	assert.equal(partial.unmeasuredTurnCount, 1);
+	assert.equal(partial.inputTokens, 3_000);
+	assert.equal(partial.outputTokens, 1_500);
+	assert.equal(partial.cacheReadTokens, 3_000);
+	assert.equal(partial.cacheWriteTokens, 1_000);
+	assert.equal(partial.reasoningTokens, 600);
+	// totalTokens = 3000 + 1500 + 3000 + 1000 = 8500 (reasoning 600 is inside output 1500).
+	assert.equal(partial.totalTokens, 8_500);
+	// weighted cacheHitRate = 3000 / (3000 + 3000 + 1000) = 3000 / 7000
+	assert.ok(partial.cacheHitRate !== null && Math.abs(partial.cacheHitRate - 3_000 / 7_000) < 1e-12);
+	assert.deepEqual(partial.reportedCosts, [
+		{ currency: "USD", amount: 0.04 },
+		{ currency: "EUR", amount: 0.03 },
+	]);
+
+	// Measured prompt tokens > 0 with zero cacheRead yields explicit 0 cacheHitRate.
+	const noCache = summarizeAcpSessionUsage([
+		agyTurn("no_cache", { acpUsageReported: true, steps: [call({ inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 0 })] }),
+	]);
+	assert.equal(noCache.cacheHitRate, 0);
+	// sessionCacheHitRate stays honest when legacy all-zero Antigravity turn is present.
+	assert.equal(sessionCacheHitRate({ turns: [legacyZero, legacySalvaged] }), 3_000 / 4_000);
 });

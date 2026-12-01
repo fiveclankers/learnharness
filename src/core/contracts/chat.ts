@@ -195,6 +195,13 @@ export interface TurnUsage {
 	model: string;
 	/** One entry per agent step (model call) in this turn. */
 	steps: CallUsage[];
+	/** True when an Antigravity ACP turn received measured token counts from
+	 *  the provider (distinguishes explicit zero from legacy unmeasured zeros). */
+	acpUsageReported?: boolean;
+	/** Latest ACP context occupancy snapshot (`usage_update`) for this turn. */
+	acpContext?: { used: number; size?: number };
+	/** Optional provider-reported cost delta/total with currency (never fabricated). */
+	reportedCost?: { amount: number; currency: string };
 }
 
 // ─── Plan blocks (the plan lives in the chat) ────────────────────────────────

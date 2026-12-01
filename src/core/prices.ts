@@ -1,6 +1,7 @@
 /** Client-safe accounting folds. Rates and calculation live on the server,
  * using Pi's catalog and calculateCost; no copied pricing table lives here. */
 import type { CallUsage, ChatRecord, JobRecord, TurnUsage } from "./contracts.ts";
+import { ANTIGRAVITY_PROVIDER } from "./contracts/antigravity.ts";
 import { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 
 export type CallPricer = (usage: Partial<CallUsage>, model: string) => number | null;
@@ -100,4 +101,116 @@ export function jobCost(job: Pick<JobRecord, "usage">, price: CallPricer): numbe
 	// multi-call job, the server resolver decides whether aggregate pricing
 	// is safe for this model (tiered models need the lost per-call sizes).
 	return price(usage, usage.model);
+}
+
+export interface AcpReportedCostTotal {
+	currency: string;
+	amount: number;
+}
+
+export interface AcpSessionUsageSummary {
+	acpTurnCount: number;
+	measuredTurnCount: number;
+	unmeasuredTurnCount: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
+	reasoningTokens: number;
+	totalTokens: number;
+	cacheHitRate: number | null;
+	reportedCosts: AcpReportedCostTotal[];
+}
+
+export function isAntigravityTurn(turn: Pick<TurnUsage, "model">): boolean {
+	return turn.model.startsWith(`${ANTIGRAVITY_PROVIDER}:`);
+}
+
+function positiveTokenCount(value: number | undefined): number {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function hasPositiveStepTokens(step: CallUsage): boolean {
+	return [
+		step.inputTokens,
+		step.outputTokens,
+		step.cacheReadTokens,
+		step.cacheWriteTokens,
+		step.reasoningTokens,
+	].some((value) => typeof value === "number" && Number.isFinite(value) && value > 0);
+}
+
+/** Distinguishes measured turns (including explicit-zero ACP reports and legacy positive-token captures) from legacy all-zero unmeasured turns. */
+export function hasMeasuredTurnUsage(turn: Pick<TurnUsage, "model" | "steps" | "acpUsageReported">): boolean {
+	if (!isAntigravityTurn(turn)) return turn.steps.length > 0;
+	if (turn.acpUsageReported === true) return true;
+	return turn.steps.some(hasPositiveStepTokens);
+}
+
+/** Aggregates honest token totals, coverage, weighted cache hit rate, and currency-grouped reported costs for Antigravity ACP turns. */
+export function summarizeAcpSessionUsage(turns: readonly TurnUsage[]): AcpSessionUsageSummary {
+	let acpTurnCount = 0;
+	let measuredTurnCount = 0;
+	let inputTokens = 0;
+	let outputTokens = 0;
+	let cacheReadTokens = 0;
+	let cacheWriteTokens = 0;
+	let reasoningTokens = 0;
+	const costByCurrency = new Map<string, number>();
+
+	for (const turn of turns) {
+		if (!isAntigravityTurn(turn)) continue;
+		acpTurnCount++;
+
+		if (
+			turn.reportedCost &&
+			typeof turn.reportedCost.amount === "number" &&
+			Number.isFinite(turn.reportedCost.amount) &&
+			turn.reportedCost.amount >= 0 &&
+			typeof turn.reportedCost.currency === "string" &&
+			turn.reportedCost.currency.trim().length > 0
+		) {
+			const currency = turn.reportedCost.currency.trim().toUpperCase();
+			costByCurrency.set(currency, (costByCurrency.get(currency) ?? 0) + turn.reportedCost.amount);
+		}
+
+		if (!hasMeasuredTurnUsage(turn)) continue;
+		measuredTurnCount++;
+
+		for (const step of turn.steps) {
+			inputTokens += positiveTokenCount(step.inputTokens);
+			outputTokens += positiveTokenCount(step.outputTokens);
+			cacheReadTokens += positiveTokenCount(step.cacheReadTokens);
+			cacheWriteTokens += positiveTokenCount(step.cacheWriteTokens);
+			reasoningTokens += positiveTokenCount(step.reasoningTokens);
+		}
+	}
+
+	const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+	const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+	const cacheHitRate =
+		measuredTurnCount > 0 && promptTokens > 0
+			? cacheReadTokens > 0
+				? cacheReadTokens / promptTokens
+				: 0
+			: null;
+
+	const reportedCosts: AcpReportedCostTotal[] = [...costByCurrency.entries()].map(([currency, amount]) => ({
+		currency,
+		amount,
+	}));
+
+	return {
+		acpTurnCount,
+		measuredTurnCount,
+		unmeasuredTurnCount: acpTurnCount - measuredTurnCount,
+		inputTokens,
+		outputTokens,
+		cacheReadTokens,
+		cacheWriteTokens,
+		reasoningTokens,
+		totalTokens,
+		cacheHitRate,
+		reportedCosts,
+	};
 }

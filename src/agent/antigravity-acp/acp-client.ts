@@ -251,6 +251,56 @@ export function mapAcpStopReason(
 
 export type ExtractedAcpUsage = Partial<Omit<Usage, "cost" | "totalTokens">>;
 
+export interface ExtractedAcpContextUpdate {
+	used: number;
+	size?: number;
+	cost?: { amount: number; currency: string };
+}
+
+export function extractAcpContextUpdate(payload: unknown): ExtractedAcpContextUpdate | undefined {
+	if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+	const record = payload as Record<string, unknown>;
+	if (record.sessionUpdate !== "usage_update") return undefined;
+	if (typeof record.used !== "number" || !Number.isFinite(record.used) || record.used < 0) {
+		return undefined;
+	}
+	const size =
+		typeof record.size === "number" && Number.isSafeInteger(record.size) && record.size > 0
+			? record.size
+			: undefined;
+	let cost: { amount: number; currency: string } | undefined;
+	if (record.cost && typeof record.cost === "object" && !Array.isArray(record.cost)) {
+		const rawCost = record.cost as Record<string, unknown>;
+		if (
+			typeof rawCost.amount === "number" &&
+			Number.isFinite(rawCost.amount) &&
+			rawCost.amount >= 0 &&
+			typeof rawCost.currency === "string" &&
+			rawCost.currency.trim().length > 0
+		) {
+			cost = { amount: rawCost.amount, currency: rawCost.currency.trim() };
+		}
+	}
+	return {
+		used: record.used,
+		...(size !== undefined ? { size } : {}),
+		...(cost !== undefined ? { cost } : {}),
+	};
+}
+
+function computePromptCostDelta(
+	prev: { amount: number; currency: string } | undefined,
+	next: { amount: number; currency: string } | undefined,
+): { amount: number; currency: string } | undefined {
+	if (!next) return undefined;
+	if (!prev) return { amount: next.amount, currency: next.currency };
+	if (next.currency !== prev.currency || next.amount < prev.amount) return undefined;
+	return {
+		amount: Number((next.amount - prev.amount).toPrecision(12)),
+		currency: next.currency,
+	};
+}
+
 function readNumericField(obj: Record<string, unknown>, keys: readonly string[]): number | undefined {
 	for (const key of keys) {
 		const value = obj[key];
@@ -269,7 +319,13 @@ function extractAcpUsageFromCandidate(candidate: unknown): ExtractedAcpUsage | u
 	const cacheRead = readNumericField(obj, ["cacheReadTokens", "cachedReadTokens", "cacheRead"]);
 	const cacheWrite = readNumericField(obj, ["cacheWriteTokens", "cachedWriteTokens", "cacheWrite"]);
 	const reasoning = readNumericField(obj, ["thoughtTokens", "reasoningTokens", "reasoning"]);
-	if (input === undefined && output === undefined && cacheRead === undefined && cacheWrite === undefined) {
+	if (
+		input === undefined &&
+		output === undefined &&
+		cacheRead === undefined &&
+		cacheWrite === undefined &&
+		reasoning === undefined
+	) {
 		return undefined;
 	}
 	return {
@@ -684,6 +740,9 @@ export async function openAntigravitySession(
 ): Promise<RunSession> {
 	let sessionId: string | undefined;
 	let pendingUsage: ExtractedAcpUsage | undefined;
+	let pendingContext: ExtractedAcpContextUpdate | undefined;
+	let pendingPromptCost: { amount: number; currency: string } | undefined;
+	let lastCumulativeCost: { amount: number; currency: string } | undefined;
 	const initController = new AbortController();
 	const abortInit = () => initController.abort();
 	const linkedSignals = [request.signal, run.initSignal].filter((s): s is AbortSignal => Boolean(s));
@@ -708,6 +767,17 @@ export async function openAntigravitySession(
 						run.text(content.text);
 					} else if (update.sessionUpdate === "agent_thought_chunk" && content?.type === "text" && typeof content.text === "string") {
 						run.thinking(content.text);
+					}
+					const contextUpdate = extractAcpContextUpdate(update);
+					if (contextUpdate) {
+						pendingContext = contextUpdate;
+						run.contextUsage({
+							used: contextUpdate.used,
+							...(contextUpdate.size !== undefined ? { size: contextUpdate.size } : {}),
+						});
+						if (contextUpdate.cost) {
+							pendingPromptCost = contextUpdate.cost;
+						}
 					}
 					const updateUsage = extractAcpUsage(update);
 					if (updateUsage) pendingUsage = updateUsage;
@@ -839,13 +909,33 @@ export async function openAntigravitySession(
 					(response) => {
 						if (disposed) return;
 						const usage = extractAcpUsage(response) ?? pendingUsage;
+						const context = pendingContext;
+						const promptCost = pendingPromptCost;
 						pendingUsage = undefined;
+						pendingContext = undefined;
+						pendingPromptCost = undefined;
+						const reportedCost = computePromptCostDelta(lastCumulativeCost, promptCost);
+						if (promptCost) {
+							lastCumulativeCost = { ...promptCost };
+						}
+						if (context) {
+							run.contextUsage({
+								used: context.used,
+								...(context.size !== undefined ? { size: context.size } : {}),
+							});
+						}
 						if (usage) run.usage(usage);
+						if (reportedCost) run.cost(reportedCost);
 						const mapped = mapAcpStopReason(response.stopReason);
 						run.endTurn(mapped.reason, mapped.errorMessage);
 					},
 					(error) => {
 						pendingUsage = undefined;
+						pendingContext = undefined;
+						if (pendingPromptCost) {
+							lastCumulativeCost = { ...pendingPromptCost };
+							pendingPromptCost = undefined;
+						}
 						if (!disposed) run.fail(antigravityErrorMessage(error));
 					},
 				);

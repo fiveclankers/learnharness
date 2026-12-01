@@ -58,7 +58,7 @@ describe("appearanceVars — the mapping the provider applies", () => {
 		assert.equal(vars["--lh-prose-size"], "16px");
 		assert.equal(vars["--lh-heading-weight"], "900");
 		assert.equal(vars["--font-prose"], undefined, "no font override at factory");
-		assert.equal(vars["--font-title"], undefined, "SF Pro Display stays");
+		assert.equal(vars["--font-title"], undefined, "titles follow the interface font by default");
 	});
 
 	it("JetBrains Mono renders from the bundled face when it is not installed", () => {

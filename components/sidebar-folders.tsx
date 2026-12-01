@@ -33,7 +33,7 @@ export const sidebarRowBox = (depth: number) => ({ marginLeft: sidebarRuleInset(
 export const sidebarFolderBox = (depth: number) => ({ marginLeft: sidebarRuleInset(depth), paddingLeft: sidebarRowPadding(depth) - CHEVRON_INSET - sidebarRuleInset(depth) });
 
 export const SIDEBAR_COMPACT_ROW = "h-8";
-export const sidebarNameFont = (compact: boolean) => compact ? "font-ui font-normal text-sm leading-5" : "font-prose font-normal text-(length:--lh-prose-size)";
+export const sidebarNameFont = (compact: boolean) => compact ? "font-ui text-base font-medium leading-5" : "font-prose font-medium text-(length:--lh-prose-size)";
 
 export function SidebarFolderRule({ depth, edge }: { depth: number; edge: "top" | "bottom" }) {
 	return <div aria-hidden="true" data-sidebar-folder-rule={edge} className={cn("pointer-events-none absolute right-0 z-10 border-b border-border/60", edge === "top" ? "top-0" : "bottom-0")} style={{ left: sidebarRuleInset(depth) }} />;

@@ -16,6 +16,9 @@ export function measuredContextTokens(
 		if (message.role !== "assistant" || incompleteIds.has(message.id)) continue;
 		const assistant = message as AssistantMessage;
 		if (!["stop", "length", "toolUse"].includes(assistant.stopReason)) continue;
+		if (typeof message.acpContextUsed === "number" && Number.isFinite(message.acpContextUsed) && message.acpContextUsed >= 0) {
+			return message.acpContextUsed;
+		}
 		const usage = assistant.usage;
 		if (!usage) continue;
 		const buckets = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];

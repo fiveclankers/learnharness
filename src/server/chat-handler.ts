@@ -4,6 +4,7 @@ import {
 	createProberAgent,
 	createTeacherAgent,
 	type AgentBuildOptions,
+	type StepUsageMeta,
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
@@ -632,7 +633,11 @@ export async function handleChatInput(
 	// append-only turns log at onFinish — idempotent per turn id.
 	const turnUsageId = crypto.randomUUID();
 	const steps: CallUsage[] = [];
-	const collectUsage = (usage: Usage) => {
+	let acpUsageReported = false;
+	let latestAcpContext: { used: number; size?: number } | undefined;
+	let reportedCost: { amount: number; currency: string } | undefined;
+	let mixedCostCurrency = false;
+	const collectUsage = (usage: Usage, meta?: StepUsageMeta) => {
 		steps.push({
 			inputTokens: usage.input,
 			outputTokens: usage.output,
@@ -642,6 +647,26 @@ export async function handleChatInput(
 			// Optional in pi's Usage — persisted as 0, never dropped.
 			reasoningTokens: usage.reasoning ?? 0,
 		});
+		if (meta?.acpUsageReported) acpUsageReported = true;
+		if (meta?.acpContext) {
+			latestAcpContext = {
+				used: meta.acpContext.used,
+				...(meta.acpContext.size !== undefined ? { size: meta.acpContext.size } : {}),
+			};
+		}
+		if (meta?.reportedCost && !mixedCostCurrency) {
+			if (!reportedCost) {
+				reportedCost = { ...meta.reportedCost };
+			} else if (reportedCost.currency === meta.reportedCost.currency) {
+				reportedCost = {
+					amount: Number((reportedCost.amount + meta.reportedCost.amount).toPrecision(12)),
+					currency: reportedCost.currency,
+				};
+			} else {
+				reportedCost = undefined;
+				mixedCostCurrency = true;
+			}
+		}
 	};
 
 	// AGENT CONSTRUCTION BRANCH (docs/archive/probe-teach-split.md §2): the transcript
@@ -891,6 +916,9 @@ export async function handleChatInput(
 						at: new Date().toISOString(),
 						model: modelId,
 						steps,
+						...(acpUsageReported ? { acpUsageReported: true } : {}),
+						...(latestAcpContext ? { acpContext: latestAcpContext } : {}),
+						...(reportedCost ? { reportedCost } : {}),
 					});
 				}
 				// GRAPH GATE (settings-storage wave, 2026-09-19): the write channel —

@@ -52,3 +52,37 @@ test("live terminal-looking message_update is not completion; each message_end u
 	model.setMessages([assistant("old"), marker()]);
 	assert.equal(model.getState().contextTokens, null);
 });
+
+test("ACP acpContextUsed is preferred over usage buckets, preserves explicit 0, tracks shrinks, and respects compaction and incomplete exclusion", () => {
+	const acp = (id: string, acpContextUsed: number | undefined, stopReason: AssistantMessage["stopReason"] = "stop"): LhMessage => ({
+		...(assistant(id, stopReason) as AssistantMessage & { id: string }),
+		provider: "antigravity",
+		model: "gemini-2.5-pro",
+		...(acpContextUsed !== undefined ? { acpContextUsed } : {}),
+	});
+	// Prefers acpContextUsed over Pi usage buckets (which sum to 83_000 in assistant()).
+	assert.equal(measuredContextTokens([acp("a1", 12_400)]), 12_400);
+	// Explicit 0 (e.g. fresh ACP session) is preserved rather than skipped or falling back to usage buckets.
+	const acpZeroWithEmptyUsage: LhMessage = {
+		id: "z1",
+		role: "assistant",
+		content: [{ type: "text", text: "hi" }],
+		api: "antigravity-acp",
+		provider: "antigravity",
+		model: "gemini-2.5-pro",
+		stopReason: "stop",
+		timestamp: 1,
+		acpContextUsed: 0,
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+	};
+	assert.equal(measuredContextTokens([acp("prev", 45_000), acpZeroWithEmptyUsage]), 0);
+	// Tracks shrinks across completed turns.
+	assert.equal(measuredContextTokens([acp("big", 90_000, "toolUse"), acp("small", 35_000, "stop")]), 35_000);
+	// Incomplete slots are excluded, preserving the prior reading.
+	assert.equal(measuredContextTokens([acp("done", 40_000), acp("live", 55_000)], new Set(["live"])), 40_000);
+	// Error/aborted turns do not override prior readings.
+	assert.equal(measuredContextTokens([acp("done", 40_000), acp("err", 99_000, "error")]), 40_000);
+	// Compaction markers invalidate earlier acpContextUsed readings.
+	assert.equal(measuredContextTokens([acp("old", 40_000), marker()]), null);
+	assert.equal(measuredContextTokens([acp("old", 40_000), marker(), acp("post", 8_000)]), 8_000);
+});

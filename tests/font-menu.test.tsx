@@ -2,7 +2,7 @@
  * The appearance wave's font dropdown (2026-09-26): the pure row-set
  * (fontMenuResults — the DEFAULT row is a fuzzy candidate, so Enter can
  * never pick a row that isn't on screen), the pick composer (null = the
- * factory Source Sans 3), the curated dev-browser fallback roster, the
+ * factory reading font), the curated dev-browser fallback roster, the
  * FontMenuList SSR shape, and the emphasis-ink factory ruling (globals.css
  * no longer ships #ee928c/#6fa9d6 — unset inks are the text color).
  */
@@ -11,10 +11,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { renderWithInteractionLayers as renderToStaticMarkup } from "./interaction-layer-render.tsx";
 import { describe, it } from "node:test";
+import { DEFAULT_READING_FONT } from "../src/core/settings.ts";
 import { FontMenuList, customFamilyFor, fontMenuResults } from "../components/settings/model-menu";
 import {
 	CURATED_FALLBACK_FONTS,
-	DEFAULT_READING_FONT,
 	AppearanceSection,
 	composeFontFamily,
 } from "../components/settings/appearance-section";
@@ -26,11 +26,11 @@ describe("fontMenuResults — the DEFAULT row is a candidate, never a ghost pick
 		assert.deepEqual(fontMenuResults("", families), [null, "Arial", "CMU Serif", "Georgia", "Helvetica Neue", "Menlo"]);
 	});
 
-	it("the default row matches its own identity (sf pro text/default), not everything", () => {
+	it("the default row matches SF Pro and default, then drops out of unrelated queries", () => {
 		assert.deepEqual(fontMenuResults("georgia", families), ["Georgia"]);
 		assert.deepEqual(fontMenuResults("menlo", families), ["Menlo"]);
 		// the default row is reachable by search…
-		assert.deepEqual(fontMenuResults("sf pro text", families)[0], null);
+		assert.equal(fontMenuResults("sf pro", families)[0], null);
 		assert.ok(fontMenuResults("default", families).includes(null));
 		// …and drops out of unrelated queries
 		assert.ok(!fontMenuResults("georgia", families).includes(null));
@@ -42,7 +42,7 @@ describe("fontMenuResults — the DEFAULT row is a candidate, never a ghost pick
 });
 
 describe("composeFontFamily — null/blank = the factory family, otherwise verbatim", () => {
-	it("null → fontFamily null (Source Sans 3 semantics preserved)", () => {
+	it("null → fontFamily null (factory font)", () => {
 		assert.equal(composeFontFamily({ background: "#101010" }, null).fontFamily, null);
 	});
 	it("blank/whitespace → null too", () => {
@@ -63,7 +63,7 @@ describe("the curated dev-browser fallback", () => {
 		assert.ok(CURATED_FALLBACK_FONTS.includes("Georgia"));
 		assert.ok(CURATED_FALLBACK_FONTS.includes("JetBrains Mono"), "the bundled mono is always offered");
 		assert.ok(CURATED_FALLBACK_FONTS.includes("Source Sans 3"), "the bundled sans fallback is always offered");
-		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro"));
+		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro Text"));
 		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro Display"));
 		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Pro Rounded"));
 		assert.ok(CURATED_FALLBACK_FONTS.includes("SF Mono"));
@@ -79,6 +79,7 @@ describe("FontMenuList (thin SSR)", () => {
 			<FontMenuList families={["Georgia", "Menlo"]} effectiveFamily={null} onPick={() => {}} />,
 		);
 		assert.ok(html.includes('data-testid="font-option-default"'), "the default row");
+		assert.ok(html.includes(`>${DEFAULT_READING_FONT}</span>`), "the default row uses the factory family's name");
 		assert.ok(html.includes("default</span>"), "the default row carries its mark");
 		assert.ok(html.includes('data-testid="font-option-Georgia"'), "a family row");
 		assert.ok(html.includes('data-testid="font-option-Menlo"'), "another family row");
@@ -177,8 +178,7 @@ describe("customFamilyFor — the single-field custom escape (2026-09-26)", () =
 
 	it("a matching family is the better pick — no action row", () => {
 		assert.equal(customFamilyFor("georgia", families), null);
-		// the default row matches too — "sf pro text"/"default" queries pick it
-		assert.equal(customFamilyFor("sf pro text", families), null);
+		assert.equal(customFamilyFor("sf pro", families), null);
 	});
 
 	it("an empty query is never a custom pick", () => {

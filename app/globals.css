@@ -31,7 +31,7 @@
 }
 
 /* Palette (owner's hexes): main #141414, raised #1C1C1C, edges #434343.
-   UI chrome & prose = SF Pro Text; titles = SF Pro Display; code/mono = SF Mono
+   UI chrome, prose, and session names use SF Pro; code uses SF Mono
    (with bundled Source Sans 3 / JetBrains Mono fallbacks).
    Dark is the default variant (:root) and the `.dark` class on <html>.
    THEMES (theme wave, 2026-11-04): the active theme's colors land as
@@ -81,7 +81,8 @@
 	   change one, change both. (owner, typography round 4: snapped from
 	   the reskin's hand-tuned 16.5 to the ladder's 16.) */
 	--lh-prose-size: 16px;
-	--lh-prose-leading: 1.5;
+	--lh-prose-leading: 1.55;
+	--lh-code-size: 13px;
 	/* Markdown heading weight (appearance settings; 900 = the Black cut). */
 	--lh-heading-weight: 900;
 	/* Chat diagrams (Pele): bind to house tokens so dark, light, and custom
@@ -107,7 +108,7 @@
 	color-scheme: light;
 }
 
-/* CMU Serif bold (titles) — bundled local file, no CDN dependency. */
+/* CMU Serif bold for the optional font in the reading picker. */
 @font-face {
 	font-family: "lh-cmu";
 	src: url("/fonts/cmunbx.ttf") format("truetype");
@@ -118,7 +119,7 @@
 
 @theme inline {
 	/* Code = SF Mono (with JetBrains Mono bundled fallback); sans surfaces
-	   follow the reading font (SF Pro Text by default, with Source Sans 3
+	   follow the reading font (SF Pro by default, with Source Sans 3
 	   bundled fallback). --font-ui, --font-prose, and --font-title live in
 	   the NON-inline @theme below so their utilities read runtime tokens. */
 	--font-mono: "SF Mono", var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
@@ -188,11 +189,12 @@ body {
 }
 
 /* Teaching prose (the markdown renderer's container gets .lh-prose):
-   SF Pro Text (with Source Sans 3 fallback) and the size/leading tokens;
+   SF Pro (with Source Sans 3 fallback) and the size/leading tokens;
    emphasis color bound to the settings-ready tokens. */
 .lh-prose {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
+	font-weight: var(--font-weight-medium);
 	line-height: var(--lh-prose-leading);
 }
 
@@ -206,14 +208,10 @@ body {
 	max-width: calc(var(--lh-transcript-max) + 1rem);
 }
 
-/* Session-name weight (owner, fix wave round 3): with the serif toggle
-   OFF, --font-title resolves to the prose font — Source Sans 3 is loaded
-   as a VARIABLE font, and without an explicit weight the titles render at
-   400, a whisper next to CMU's bold-only face. Request 900: the variable
-   font takes it, and CMU (a single 700 face) snaps to its nearest
-   available weight — the same rendering it already had. */
+/* Session names share the interface's family by default and keep a
+   distinct heading weight when they follow a custom reading font. */
 .font-title {
-	font-weight: 900;
+	font-weight: var(--font-weight-semibold);
 }
 
 .lh-prose :where(strong, b) {
@@ -239,22 +237,23 @@ body {
    2026-09-19) — 900, not streamdown's font-semibold 600. The variable
    Source Sans 3 axis spans 200–900 (next/font loads the full range), so
    900 draws the real Black cut. Unlayered CSS beats the utility layer;
-   :where keeps specificity zero. Chrome titles (CMU Serif) don't live
+   :where keeps specificity zero. Chrome titles don't live
    under .lh-prose and stay untouched. */
 .lh-prose :where(h1, h2, h3, h4, h5, h6) {
 	font-weight: var(--lh-heading-weight, 900);
 }
 
-/* lh-input (owner, typography round 2): lh-prose's 1.5 READING leading
+/* lh-input (owner, typography round 2): lh-prose's relaxed reading leading
    makes typing carets tower over the glyphs — the caret fills the line
-   box (24px at 16px text, ~2× the glyph height). Inputs are not
+   box (about 25px at 16px text). Inputs are not
    paragraphs: a tighter 1.25 leading brings the caret to the font-metric
    floor (~20px, as close to the glyphs as Chromium will draw it) while
    wrapped lines in growing textareas still read fine. Rendered prose keeps
-   1.5 — the two share family and size, they differ only in leading. */
+   relaxed leading. The two share family, size, and weight. */
 .lh-input {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
+	font-weight: var(--font-weight-medium);
 	line-height: 1.25;
 }
 
@@ -520,6 +519,13 @@ body {
 [data-streamdown="inline-code"],
 [data-streamdown="code-block"] :is(pre, code) {
 	font-variant-ligatures: var(--lh-code-ligatures, none);
+}
+@layer components {
+	[data-streamdown="inline-code"],
+	[data-streamdown="code-block"] :is(pre, code) {
+		font-size: var(--lh-code-size);
+		font-weight: var(--font-weight-medium);
+	}
 }
 /* Inline code shares only the block surface, keeping its inline geometry. */
 [data-streamdown="inline-code"],
@@ -803,14 +809,12 @@ body {
 	display: none;
 }
 
-/* Runtime font contracts: SF Pro optical pairing across UI chrome, reading
-   prose, and display titles (Source Sans 3 remains bundled as the offline
-   fallback face). Non-inline utilities read these runtime vars so Appearance
-   overrides (--font-prose / --font-title) take effect without bypassing. */
+/* Runtime font tokens share SF Pro by default. Non-inline utilities read
+   the Appearance overrides for prose and titles. */
 @theme {
-	--font-ui: "SF Pro Text", "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
-	--font-prose: "SF Pro Text", "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
-	--font-title: "SF Pro Display", "SF Pro Text", "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+	--font-ui: "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+	--font-prose: var(--font-ui);
+	--font-title: var(--font-ui);
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot

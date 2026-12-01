@@ -129,9 +129,12 @@ describe("SessionRow", () => {
 	});
 
 	it("active row is visually marked by the background alone (owner, round 5: no weight change)", () => {
-		const html = render(item({}), true);
-		assert.ok(html.includes("bg-accent"), "active background");
-		assert.ok(!html.includes("font-medium"), "weight is not a second channel doing the same job");
+		const active = render(item({}), true);
+		const idle = render(item({}), false);
+		assert.ok(active.includes("bg-accent"), "active background");
+		const title = /class="([^"]*block truncate[^"]*)"/;
+		assert.match(idle, title, "session title class");
+		assert.equal(active.match(title)?.[1], idle.match(title)?.[1], "the title uses the same typography in both states");
 	});
 });
 

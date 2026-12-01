@@ -98,7 +98,7 @@ export function appearanceVars(
 	// Code surfaces opt in to this token; never change prose or UI shaping.
 	// "normal" permits the font's behavior rather than forcing glyph joining.
 	vars["--lh-code-ligatures"] = a.codeLigatures ? "normal" : "none";
-	// Session names: SF Pro Display by default; turning the toggle off swaps
+	// Session names use the interface font; turning the toggle off swaps
 	// the title font to the prose family — covers chat.tsx + new-session.tsx
 	// titles with zero component edits (they use the .font-title utility).
 	if (!a.sessionNameSerif) vars["--font-title"] = "var(--font-prose)";

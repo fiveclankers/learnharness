@@ -23,7 +23,7 @@
  * it). In a plain dev browser the API is absent → a small curated list
  * + a footer that says exactly that — never a fabricated system list.
  * The custom-family input inside the menu is the manual escape path.
- * Empty/unset keeps meaning Source Sans 3.
+ * Empty/unset follows the interface font.
  *
  * Overrides live in two homes by design: `background` and
  * `mdRendering.boldColor/italicColor` keep their pre-theme keys (existing
@@ -33,6 +33,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+	DEFAULT_READING_FONT,
 	DISCLOSURE_KINDS,
 	DISCLOSURES,
 	EXTRACTION_CHUNK_TOKENS_FLOOR,
@@ -106,10 +107,6 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 	);
 }
 
-/** The factory reading family — the DEFAULT row's identity (unset =
- *  this). Exported for tests. */
-export const DEFAULT_READING_FONT = "SF Pro Text";
-
 /** The dev-browser fallback list (queryLocalFonts is absent there):
  *  the app's own knowns plus Apple SF variants and ubiquitous families,
  *  honestly LABELED as common — never presented as the system's real
@@ -125,9 +122,9 @@ export const CURATED_FALLBACK_FONTS: readonly string[] = [
 	"JetBrains Mono",
 	"Menlo",
 	"SF Mono",
-	"SF Pro",
 	"SF Pro Display",
 	"SF Pro Rounded",
+	"SF Pro Text",
 	"Source Sans 3",
 	"Times New Roman",
 	"Trebuchet MS",
@@ -147,7 +144,7 @@ function localFontsApi(): LocalFontsApi | null {
 }
 
 /** Compose the reading-font pick: null (or blank) = the factory
- *  Source Sans 3; otherwise the family verbatim (trimmed — the
+ *  SF Pro; otherwise the family verbatim (trimmed — the
  *  sanitizer trims again server-side). Pure — exported for tests. */
 export function composeFontFamily(
 	appearance: AppearanceSettings | undefined,
@@ -473,10 +470,10 @@ export function AppearanceSection({
 					onChange={(on) => onSectionChange({ ...appearance, codeLigatures: on })}
 				/>
 			</SettingsRow>
-			<SettingsRow label="Display font for session names" testid="row-session-serif">
+			<SettingsRow label="Interface font for session names" testid="row-session-serif">
 				<Toggle
-					checked={appearance?.sessionNameSerif ?? true}
-					label="session names serif"
+					checked={resolved.sessionNameSerif}
+					label="Interface font for session names"
 					onChange={(on) => onSectionChange({ ...appearance, sessionNameSerif: on })}
 				/>
 			</SettingsRow>

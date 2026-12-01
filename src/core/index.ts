@@ -73,6 +73,9 @@ export {
 	type AntigravityAction,
 	type AntigravityModelSummary,
 	type AntigravityStatus,
+	type AntigravityQuotaWindowKind,
+	type AntigravityQuotaWindow,
+	type AntigravityQuotaResponse,
 } from "./contracts/antigravity.ts";
 export * from "./fuzzy.ts";
 // settings.ts + settings-resolution.ts (settings-storage wave, 2026-09-19):

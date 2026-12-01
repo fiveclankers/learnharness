@@ -2,7 +2,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { invalidInputResult, questionResult } from "./tool-execute.ts";
 import { providerEventObserver } from "./provider-events.ts";
-import type { Api, Model, Usage } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, Usage } from "@earendil-works/pi-ai";
 import { PATHS } from "../../config.ts";
 import { APP_IDENTITY, piEngineFor, type PiEngine } from "./models.ts";
 import { effectivePromptSegments } from "./prompt-segments.ts";
@@ -23,7 +23,7 @@ import { createReadTool, readTool } from "./tools/read.ts";
 import { quizInputObject, quizInputProblems } from "../core/question-core.ts";
 import { QUESTION_TOOLS, TOGGLEABLE_TOOLS, type EnabledTools } from "../core/pending.ts";
 import type { PluginToolContext } from "../core/plugins.ts";
-import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL } from "../core/native-messages.ts";
+import { toLlmMessages, nativeInputCause, PRACTICE_PROBLEM_TOOL, type LhMessage } from "../core/native-messages.ts";
 import type { ChatGPTRequestCycle } from "./chatgpt-request-cycle.ts";
 import { usageWasAdmitted } from "./subscription-request-cycle.ts";
 import { PluginQuestionLedger, type NativePluginQuestionContribution } from "./plugin-question-tools.ts";
@@ -106,7 +106,13 @@ const composedInstructions: Record<AgentKind, string> = {
 // Money channel (wave 4): the chat-handler passes a per-turn collector;
 // every model call's usage lands in the chat record's turns log
 // (ChatStore.appendTurnUsage). The narrow param keeps the seam honest.
-export type StepUsageCollector = (usage: Usage) => void;
+export interface StepUsageMeta {
+	acpUsageReported?: boolean;
+	acpContext?: { used: number; size?: number };
+	reportedCost?: { amount: number; currency: string };
+}
+
+export type StepUsageCollector = (usage: Usage, meta?: StepUsageMeta) => void;
 
 /** Per-request construction options (the handler wires all of these). */
 export interface AgentBuildOptions {
@@ -368,7 +374,28 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 				// A cancelled call is not a billed step (partial/estimated
 				// usage on an aborted message is not money spent).
 				if (event.message.stopReason === "aborted" || !usageWasAdmitted(event.message.usage) || (opts.requestCycle && !opts.requestCycle.acceptsUsage(event.message))) return;
-				opts.onUsage!(event.message.usage);
+				const msg = event.message as AssistantMessage & Pick<LhMessage, "cliContextWindow" | "acpContextUsed" | "acpUsageReported" | "acpCost">;
+				const meta: StepUsageMeta = {};
+				if (msg.acpUsageReported === true) meta.acpUsageReported = true;
+				if (typeof msg.acpContextUsed === "number" && Number.isFinite(msg.acpContextUsed) && msg.acpContextUsed >= 0) {
+					meta.acpContext = {
+						used: msg.acpContextUsed,
+						...(typeof msg.cliContextWindow === "number" && Number.isSafeInteger(msg.cliContextWindow) && msg.cliContextWindow > 0
+							? { size: msg.cliContextWindow }
+							: {}),
+					};
+				}
+				if (
+					msg.acpCost &&
+					typeof msg.acpCost.amount === "number" &&
+					Number.isFinite(msg.acpCost.amount) &&
+					msg.acpCost.amount >= 0 &&
+					typeof msg.acpCost.currency === "string" &&
+					msg.acpCost.currency.trim().length > 0
+				) {
+					meta.reportedCost = { amount: msg.acpCost.amount, currency: msg.acpCost.currency };
+				}
+				opts.onUsage!(event.message.usage, Object.keys(meta).length > 0 ? meta : undefined);
 			}
 		});
 	}

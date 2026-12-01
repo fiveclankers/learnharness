@@ -113,6 +113,9 @@ async function handle(message) {
 							{ id: "yolo", name: "YOLO" },
 						],
 					};
+			if (process.env.FAKE_ACP_INIT_USAGE_JSON) {
+				update(sessionId, JSON.parse(process.env.FAKE_ACP_INIT_USAGE_JSON));
+			}
 			return {
 				sessionId,
 				modes,
@@ -157,6 +160,44 @@ async function handle(message) {
 				update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "pondering" } });
 				update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Chunk two.\n" } });
 				return { stopReason: "end_turn" };
+			}
+			const scriptMatch = text.match(/\[usage-script:([^\n]+)\]/);
+			if (scriptMatch) {
+				const script = JSON.parse(scriptMatch[1]);
+				for (const u of script.startUpdates ?? []) {
+					update(sessionId, u);
+				}
+				const toolOutputs = [];
+				let mcpId = 0;
+				if (Array.isArray(script.toolCalls) && script.toolCalls.length > 0 && server) {
+					await mcpCall(server, {
+						jsonrpc: "2.0",
+						id: ++mcpId,
+						method: "initialize",
+						params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } },
+					});
+					for (const call of script.toolCalls) {
+						const res = await mcpCall(server, {
+							jsonrpc: "2.0",
+							id: ++mcpId,
+							method: "tools/call",
+							params: { name: call.name, arguments: call.arguments ?? {} },
+						});
+						toolOutputs.push(res.result?.content?.[0]?.text ?? "");
+						for (const u of call.afterUpdates ?? []) {
+							update(sessionId, u);
+						}
+					}
+				}
+				for (const u of script.updates ?? []) {
+					update(sessionId, u);
+				}
+				if (script.thought) {
+					update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: script.thought } });
+				}
+				const replyText = script.text ?? (toolOutputs.length > 0 ? `got: ${toolOutputs.join(", ")}` : "scripted reply");
+				update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: replyText } });
+				return { stopReason: script.stopReason ?? "end_turn", ...(script.response ?? {}) };
 			}
 			if (/\[usage-turn\]/.test(text)) {
 				if (process.env.FAKE_ACP_UPDATE_USAGE_JSON) {
