@@ -2,7 +2,8 @@ import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AUTH_FILE } from "../../../config.ts";
+import { AUTH_FILE, PATHS } from "../../../config.ts";
+import { antigravityProfileDir } from "../antigravity-acp/binary.ts";
 import { comparisonPath, guardSourcePath, isWithin, realSourcePath as realOrMissing, resolvePolicy, type ResolvedFileAccessPolicy } from "./file-access.ts";
 
 /**
@@ -54,6 +55,7 @@ const SENSITIVE_HOME_PATHS = [
 	".codex",
 	".cursor",
 	".gemini",
+	".learnharness/antigravity-profile",
 	".ssh",
 	".gnupg",
 	".aws",
@@ -85,13 +87,20 @@ const SENSITIVE_HOME_PATHS = [
 
 /** Templates are deliberately included: their names do not guarantee safe contents. */
 const ENV_FILE = /^\.env(\..*)?$/i;
-const SUBSCRIPTION_FILES = ["chatgpt-credentials.json", "github-copilot-credentials.json", "xai-credentials.json"];
+const SUBSCRIPTION_FILES = ["chatgpt-credentials.json", "github-copilot-credentials.json", "xai-credentials.json", "openai-codex-credentials.json"];
 // Match the actual writers in store/auth.ts and electron/{chatgpt,subscription-store}.cjs.
-const CREDENTIAL_TEMP = /^(?:\.auth\.json\.tmp-\d+|(?:chatgpt|github-copilot|xai)-credentials\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp)$/i;
+const CREDENTIAL_TEMP = /^(?:\.auth\.json\.tmp-\d+|(?:chatgpt|github-copilot|xai|openai-codex)-credentials\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp)$/i;
 const ATOMIC_TEMP_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function credentialFiles(authFile: string): string[] {
 	return [authFile, ...SUBSCRIPTION_FILES.map((name) => path.join(/* turbopackIgnore: true */ path.dirname(authFile), name))];
+}
+
+function antigravityProfileDirs(): string[] {
+	return [
+		path.join(/* turbopackIgnore: true */ PATHS.data, "antigravity-profile"),
+		antigravityProfileDir(),
+	];
 }
 
 function isCredentialTemp(absolute: string, directory: string, authBasename: string): boolean {
@@ -111,6 +120,7 @@ export function isSensitivePath(absolute: string, home: string = os.homedir(), a
 	return ENV_FILE.test(path.basename(file)) ||
 		SENSITIVE_HOME_PATHS.some((p) => isWithin(file, path.join(home, p), true)) ||
 		credentialFiles(authFile).some((p) => isWithin(file, p)) ||
+		antigravityProfileDirs().some((p) => isWithin(file, p)) ||
 		isCredentialTemp(file, path.dirname(authFile), path.basename(comparisonPath(authFile)));
 }
 
@@ -157,10 +167,13 @@ export function sensitiveHomeLocations(
 function sourcePathCheck(home = os.homedir()): (absolute: string) => boolean {
 	const homeRoots = sensitiveHomeLocations(home).map(protectedRealPath);
 	const files = credentialFiles(AUTH_FILE).map(protectedRealPath);
+	const antigravityRoots = antigravityProfileDirs().map(protectedRealPath);
 	const credentialDir = protectedRealPath(path.dirname(AUTH_FILE));
 	return (absolute) => isSensitivePath(absolute, home) ||
 		homeRoots.some((p) => isWithin(absolute, p, true)) ||
-		files.some((p) => isWithin(absolute, p)) || isCredentialTemp(absolute, credentialDir, path.basename(comparisonPath(AUTH_FILE)));
+		files.some((p) => isWithin(absolute, p)) ||
+		antigravityRoots.some((p) => isWithin(absolute, p)) ||
+		isCredentialTemp(absolute, credentialDir, path.basename(comparisonPath(AUTH_FILE)));
 }
 
 function checkedSourcePath(absolute: string, denied: (absolute: string) => boolean): string {

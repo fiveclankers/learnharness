@@ -321,7 +321,7 @@ test("Keys custom and ordinary row drafts survive editor-first Escape even with 
 		assert.equal((customInput as HTMLInputElement).value, "http://draft.invalid/v1");
 		assert.equal((byTest("custom-models-input") as HTMLInputElement).value, "draft-model");
 		assert.equal((byTest("custom-key-input") as HTMLInputElement).value, "unsaved-custom-key");
-		assert.equal(document.activeElement, customInput);
+		assert.equal(document.activeElement, byTest("custom-label-input"));
 		assert.equal(mock.writes.length, 0);
 		await click('[data-testid="custom-cancel"]');
 		assert.equal(document.querySelector('[data-testid="custom-endpoint-editor"]'), null);

@@ -42,10 +42,11 @@ await write("transcripts/projects/session.jsonl");
 await write("keyfiles/chatgpt-credentials.json");
 await write("keyfiles/github-copilot-credentials.json");
 await write("keyfiles/xai-credentials.json");
+await write("keyfiles/openai-codex-credentials.json");
 await write("keyfiles/.auth.json.tmp-123");
 const uuid = "12345678-1234-4123-8123-123456789abc";
 const authTemp = await write(`keyfiles/custom-keys.json.tmp-${uuid}`);
-for (const name of ["chatgpt", "github-copilot", "xai"]) await write(`keyfiles/${name}-credentials.json.${uuid}.tmp`);
+for (const name of ["chatgpt", "github-copilot", "xai", "openai-codex"]) await write(`keyfiles/${name}-credentials.json.${uuid}.tmp`);
 const targetKey = await write("relocated-token");
 await link(path.join(root, "keyfiles"), path.join(root, "private"), true);
 await link(targetKey, auth);
@@ -56,6 +57,7 @@ await link(authTemp, path.join(home, "notes", "key-temp-alias"));
 await link(home, path.join(root, "home-alias"), true);
 await link(home, path.join(root, "home-alias-2"), true);
 await write("keyfiles/data/chats/session.json", "synthetic learning conversation\n");
+await write("keyfiles/data/antigravity-profile/antigravity-acp/antigravity-oauth-token");
 await write("keyfiles/logs/main.log", "ordinary synthetic app log\n");
 await write("keyfiles/custom-keys.json.backup-not-managed", "ordinary file\n");
 await write(`keyfiles/other.json.tmp-${uuid}`, "ordinary file\n");
@@ -84,13 +86,15 @@ describe("source access: configured credentials only", () => {
 	const protectedFiles = [
 		auth, targetKey, path.join(home, "notes", "key-alias"),
 		authTemp, `${auth}.tmp-${uuid}`, path.join(home, "notes", "key-temp-alias"),
-		...(["chatgpt", "github-copilot", "xai"].flatMap((name) => [
+		...(["chatgpt", "github-copilot", "xai", "openai-codex"].flatMap((name) => [
 			path.join(root, "private", `${name}-credentials.json`),
 			path.join(root, "keyfiles", `${name}-credentials.json`),
 			path.join(root, "private", `${name}-credentials.json.${uuid}.tmp`),
 			path.join(root, "keyfiles", `${name}-credentials.json.${uuid}.tmp`),
 		])),
 		path.join(root, "private", ".auth.json.tmp-123"), path.join(root, "keyfiles", ".auth.json.tmp-123"),
+		path.join(data, "antigravity-profile", "antigravity-acp", "antigravity-oauth-token"),
+		path.join(root, "keyfiles", "data", "antigravity-profile", "antigravity-acp", "antigravity-oauth-token"),
 	];
 	for (const file of protectedFiles) {
 		it(`refuses read and direct grep of ${path.relative(root, file)}`, async () => {
@@ -112,8 +116,19 @@ describe("source access: configured credentials only", () => {
 		assert.equal(await text(grepTool, { path: root, pattern: "LH_SYNTHETIC_SECRET_MARKER" }), "No matches found");
 		const found = await text(findTool, { path: root, pattern: "*" });
 		assert.match(found, /data\/chats\/session\.json/);
-		assert.doesNotMatch(found, /relocated-token|credentials\.json|\.auth\.json\.tmp|transcripts\/|id_ed25519|elsewhere\/\.env/i);
+		assert.doesNotMatch(found, /relocated-token|credentials\.json|\.auth\.json\.tmp|transcripts\/|id_ed25519|elsewhere\/\.env|antigravity-profile|antigravity-oauth-token/i);
 		assert.ok(!found.split("\n").includes(`keyfiles/custom-keys.json.tmp-${uuid}`));
+	});
+
+	it("blocks ls, find, grep, walkFiles, and pdfReader on antigravity-profile under PATHS.data", async () => {
+		for (const folder of [path.join(data, "antigravity-profile"), path.join(data, "antigravity-profile", "antigravity-acp"), path.join(root, "keyfiles", "data", "antigravity-profile")]) {
+			await assert.rejects(lsTool.execute!("s", { path: folder }), denied);
+			await assert.rejects(findTool.execute!("s", { path: folder, pattern: "*" }), denied);
+			await assert.rejects(grepTool.execute!("s", { path: folder, pattern: "LH_SYNTHETIC_SECRET_MARKER" }), denied);
+			await assert.rejects(walkFiles(folder, () => assert.fail("antigravity-profile must not be visited")), denied);
+		}
+		const pdf = await runPdfReaderAgent({ path: path.join(data, "antigravity-profile", "antigravity-acp", "antigravity-oauth-token"), question: "synthetic" });
+		assert.match(pdf.brief, /^PDF failed: Access denied:/);
 	});
 
 	it("matches the configured auth basename literally, not arbitrary temp files", () => {
@@ -359,7 +374,7 @@ describe("source access: credential case aliases on the fixture filesystem", () 
 
 describe("source access: path spelling", () => {
 	it("covers all donor home locations, case-insensitively and with segment boundaries", () => {
-		const locations = [".claude", ".codex", ".cursor", ".gemini", ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Application Support/Google/Chrome", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge", "Library/Application Support/Firefox", ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", "AppData/Local/Google/Chrome", "AppData/Local/BraveSoftware", "AppData/Local/Microsoft/Edge", "AppData/Roaming/Mozilla"];
+		const locations = [".claude", ".codex", ".cursor", ".gemini", ".learnharness/antigravity-profile", ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "Library/Keychains", "Library/Cookies", "Library/Safari", "Library/Application Support/Google/Chrome", "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge", "Library/Application Support/Firefox", ".mozilla", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", "AppData/Local/Google/Chrome", "AppData/Local/BraveSoftware", "AppData/Local/Microsoft/Edge", "AppData/Roaming/Mozilla"];
 		for (const location of locations) {
 			assert.equal(isSensitivePath(path.join(home, location)), true, location);
 			assert.equal(isSensitivePath(path.join(home, location.toUpperCase(), "child")), true, location);

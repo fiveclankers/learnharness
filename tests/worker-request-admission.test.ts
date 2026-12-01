@@ -4,7 +4,7 @@ import { Agent } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Model, type Api, type StreamFunction } from "@earendil-works/pi-ai";
 import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
-import { configureWorkerRequestAdmission, createWorkerRequestScope, refreshWorkerRequestAdmission, workerRequestStream } from "../src/agent/worker-request-admission.ts";
+import { configureWorkerRequestAdmission, createWorkerRequestScope, offerWorkerContinuation, refreshWorkerRequestAdmission, workerRequestStream } from "../src/agent/worker-request-admission.ts";
 import { usageWasAdmitted } from "../src/agent/subscription-request-cycle.ts";
 
 const key = Symbol.for("lh.worker-request-admission.pool.v1");
@@ -232,6 +232,39 @@ test("a scoped worker still aborts generic sources after successful tool use", a
 		assert.equal(events.at(-1)?.type, "done");
 		assert.equal(sourceSignal?.aborted, true, "toolUse alone does not opt a provider into handoff");
 	} finally { scope.close(); }
+});
+
+test("offerWorkerContinuation hands off parked toolUse continuation to scope owner while slice signal aborts, and disposes on owner close", async () => {
+	let sourceSignal: AbortSignal | undefined;
+	let handedOffOwner: AbortSignal | undefined;
+	let disposed = 0;
+	let retiredEarly = 0;
+	const scope = createWorkerRequestScope((_model, _context, options) => {
+		sourceSignal = options?.signal;
+		const source = new AssistantMessageEventStream();
+		const final = message("toolUse");
+		offerWorkerContinuation(options?.signal, {
+			message: final,
+			handoff(owner) {
+				handedOffOwner = owner;
+				owner.addEventListener("abort", () => { disposed++; }, { once: true });
+				return () => { retiredEarly++; };
+			},
+		});
+		finish(source, final);
+		return source;
+	});
+	const events = await collect(scope.streamFn(model, context));
+	assert.equal(events.at(-1)?.type, "done");
+	assert.equal(sourceSignal?.aborted, true, "slice-level signal still aborts after stream finishes");
+	assert.ok(handedOffOwner, "handoff received scope owner signal");
+	assert.equal(handedOffOwner.aborted, false, "owner remains live during tool execution");
+	assert.equal(disposed, 0);
+	assert.equal(retiredEarly, 0);
+	scope.close();
+	assert.equal(handedOffOwner.aborted, true, "scope.close() aborts owner");
+	assert.equal(disposed, 1, "handoff owner abort listener disposes continuation when scope closes");
+	assert.equal(retiredEarly, 0);
 });
 
 test("result-only drains lazy source with iterator-first setup and no competing consumer", async () => {

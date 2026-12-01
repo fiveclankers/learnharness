@@ -17,27 +17,60 @@
  * set; nothing here changes.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import { clampThinkingLevel, getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { AUTH_FILE } from "../../config.ts";
 import { piModels } from "../agent/models.ts";
 import { customProviderAvailable } from "./custom-provider.ts";
 import { chatGPTConnected, chatGPTModel, chatGPTModels, refreshChatGPTModels } from "../agent/chatgpt-bridge.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import { antigravityAvailable, antigravityModel, antigravityModels, refreshAntigravity } from "../agent/antigravity-acp/state.ts";
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
 import { nativeSubscriptionId, nativeSubscriptionConnected, nativeSubscriptionModel, nativeSubscriptionModels, refreshSubscriptionModels } from "../agent/subscription-bridge.ts";
 
+function hasChatGPTConfigured(): boolean {
+	if (chatGPTConnected()) return true;
+	try {
+		const authDir = path.dirname(AUTH_FILE);
+		if (fs.existsSync(path.join(authDir, "chatgpt-credentials.json"))) return true;
+	} catch {}
+	return false;
+}
+
+function hasNativeSubscriptionConfigured(): boolean {
+	if (NATIVE_SUBSCRIPTIONS.some((p) => nativeSubscriptionConnected(p.providerId))) return true;
+	try {
+		const authDir = path.dirname(AUTH_FILE);
+		for (const p of NATIVE_SUBSCRIPTIONS) {
+			if (fs.existsSync(path.join(authDir, `${p.providerId}-credentials.json`))) return true;
+		}
+	} catch {}
+	return false;
+}
+
 export async function refreshConnectionCatalog(provider?: string): Promise<void> {
+	const shouldRefreshChatGPT = provider ? provider === "chatgpt" : hasChatGPTConfigured();
+	const shouldRefreshNative = provider
+		? Boolean(nativeSubscriptionId(provider))
+		: hasNativeSubscriptionConfigured();
+	const shouldRefreshAntigravity = !provider || provider === ANTIGRAVITY_PROVIDER;
+
 	await Promise.all([
 		// The subscription bridge still trusts only the bundled OpenAI catalog.
-		!provider || provider === "chatgpt" ? refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses")) : Promise.resolve(),
-		!provider || nativeSubscriptionId(provider) ? refreshSubscriptionModels() : Promise.resolve(),
+		shouldRefreshChatGPT ? refreshChatGPTModels(getBuiltinModels("openai").filter((m): m is Model<"openai-responses"> => m.api === "openai-responses")) : Promise.resolve(),
+		shouldRefreshNative ? refreshSubscriptionModels() : Promise.resolve(),
+		shouldRefreshAntigravity ? refreshAntigravity(false) : Promise.resolve(),
 	]);
 }
 function connectionModel(provider: string, id: string): Model<Api> | undefined {
 	if (provider === CLAUDE_CODE_PROVIDER && !claudeCodeAvailable()) return undefined;
+	if (provider === ANTIGRAVITY_PROVIDER) return antigravityAvailable() ? antigravityModel(id) : undefined;
 	return provider === "chatgpt" ? chatGPTModel(id) : nativeSubscriptionId(provider) ? nativeSubscriptionModel(provider, id) : piModels().getModel(provider, id);
 }
-function connectionProviderIds(): string[] { return [...piModels().getProviders().map((p) => p.id), "chatgpt", ...NATIVE_SUBSCRIPTIONS.map((p) => p.logicalId)]; }
+function connectionProviderIds(): string[] { return [...new Set([...piModels().getProviders().map((p) => p.id), "chatgpt", ANTIGRAVITY_PROVIDER, ...NATIVE_SUBSCRIPTIONS.map((p) => p.logicalId)])]; }
 import { settingsStore } from "../store/settings.ts";
 import { effectiveSettings } from "./stores.ts";
 import { providerKeyPresent } from "./keys.ts";
@@ -51,7 +84,7 @@ import type {
 	SlotPins,
 } from "../core/contracts/models.ts";
 import type { EffectiveModelSpec, EffectiveSlot } from "../core/settings-resolution.ts";
-import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER } from "../core/auth-keys.ts";
+import { AUTH_PROVIDER_KEYS, CUSTOM_PROVIDER, isCustomProviderId } from "../core/auth-keys.ts";
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
 import {
@@ -157,12 +190,17 @@ export function catalogProviders(): CatalogProvider[] {
 	})).concat([
 		{ id: "chatgpt", envVar: "", keyPresent: chatGPTConnected() },
 		{ id: CLAUDE_CODE_PROVIDER, envVar: "", keyPresent: claudeCodeAvailable() },
+		{ id: ANTIGRAVITY_PROVIDER, envVar: "", keyPresent: antigravityAvailable() },
 		...NATIVE_SUBSCRIPTIONS.map((p) => ({ id: p.logicalId, envVar: "", keyPresent: nativeSubscriptionConnected(p.providerId) })),
-		// The custom endpoint: a row only when usable (base URL set). keyPresent
+		// Custom endpoints: a row only when usable (base URL set). keyPresent
 		// reflects usability, not key presence (keyless local servers are allowed).
-		...(customProviderUsable(effectiveSettings().customProvider)
-			? [{ id: CUSTOM_PROVIDER.id, envVar: CUSTOM_PROVIDER.envVar, keyPresent: customProviderAvailable() }]
-			: []),
+		...effectiveSettings().customProviders
+			.filter(customProviderUsable)
+			.map((cp) => ({
+				id: cp.id,
+				envVar: cp.id === CUSTOM_PROVIDER.id ? CUSTOM_PROVIDER.envVar : "",
+				keyPresent: customProviderAvailable(cp.id),
+			})),
 	]).sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -174,15 +212,16 @@ function keyedProviderIds(): Set<string> {
 }
 
 /** Project one catalog model to the client DTO. */
-export function toModelDto(model: Model<Api>): ModelDto {
+export function toModelDto(model: Model<Api>, providerName?: string): ModelDto {
 	return {
 		id: model.id,
 		name: model.name,
 		provider: model.provider,
+		...(providerName ? { providerName } : {}),
 		reasoning: model.reasoning,
 		input: [...model.input],
 		supportedLevels: getSupportedThinkingLevels(model),
-		cost: model.provider === CLAUDE_CODE_PROVIDER || model.provider === CUSTOM_PROVIDER.id ? null : {
+		cost: model.provider === CLAUDE_CODE_PROVIDER || model.provider === ANTIGRAVITY_PROVIDER || isCustomProviderId(model.provider) ? null : {
 			input: model.cost.input,
 			output: model.cost.output,
 			cacheRead: model.cost.cacheRead,
@@ -210,7 +249,7 @@ export function catalogContextLimits(): Map<string, number> {
 			index.set(`${provider.id}:${model.id}`, model.contextWindow);
 		}
 	}
-	for (const model of [...chatGPTModels(), ...nativeSubscriptionModels()]) index.set(`${model.provider}:${model.id}`, model.contextWindow);
+	for (const model of [...chatGPTModels(), ...nativeSubscriptionModels(), ...antigravityModels()]) index.set(`${model.provider}:${model.id}`, model.contextWindow);
 	return index;
 }
 
@@ -220,13 +259,11 @@ export function catalogContextLimits(): Map<string, number> {
  *  pins (the settings UI's per-role default captions). */
 export function modelCatalog(): ModelCatalogResponse {
 	const keyed = keyedProviderIds();
-	const models = piModels()
-		.getProviders()
-		.filter((p) => keyed.has(p.id))
-		.flatMap((p) => piModels().getModels(p.id))
-		.map(toModelDto)
+	const providers = piModels().getProviders().filter((p) => keyed.has(p.id));
+	const models = providers
+		.flatMap((p) => piModels().getModels(p.id).map((m) => toModelDto(m, isCustomProviderId(p.id) ? p.name : undefined)))
 		.sort((a, b) => (a.provider === b.provider ? a.id.localeCompare(b.id) : a.provider.localeCompare(b.provider)))
-		.concat([...chatGPTModels(), ...nativeSubscriptionModels()].map(toModelDto));
+		.concat([...chatGPTModels(), ...nativeSubscriptionModels(), ...antigravityModels()].map((m) => toModelDto(m)));
 	return {
 		models,
 		defaults: catalogDefaults(),

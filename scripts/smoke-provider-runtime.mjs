@@ -118,9 +118,19 @@ async function probe(standalone) {
 		}
 		// Exercise the public lazy OAuth surface offline. toAuth evaluates the
 		// real flow module and its imports but neither logs in nor refreshes.
-		for (const [name, factory] of [["github-copilot", "githubCopilotProvider"], ["xai", "xaiProvider"]]) {
+		const codexJwt = [
+			Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url"),
+			Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct_offline" } })).toString("base64url"),
+			"sig",
+		].join(".");
+		for (const [name, factory] of [["github-copilot", "githubCopilotProvider"], ["xai", "xaiProvider"], ["openai-codex", "openaiCodexProvider"]]) {
 			const provider = (await import(new URL(`providers/${name}.js`, entry).href))[factory]();
-			const credential = { type: "oauth", access: name === "github-copilot" ? "tid=offline;proxy-ep=proxy.individual.githubcopilot.com;" : "offline-xai-oauth-not-a-token", refresh: "offline-refresh-not-a-token", expires: Date.now() + 3600000, availableModelIds: provider.getModels().map((model) => model.id) };
+			const access = name === "github-copilot"
+				? "tid=offline;proxy-ep=proxy.individual.githubcopilot.com;"
+				: name === "openai-codex"
+					? codexJwt
+					: "offline-xai-oauth-not-a-token";
+			const credential = { type: "oauth", access, refresh: "offline-refresh-not-a-token", expires: Date.now() + 3600000, availableModelIds: provider.getModels().map((model) => model.id) };
 			const auth = await provider.auth.oauth.toAuth(credential);
 			assert.equal(auth.apiKey, credential.access);
 			if (name === "github-copilot") assert.equal(auth.baseUrl, "https://api.individual.githubcopilot.com");
@@ -131,7 +141,10 @@ async function probe(standalone) {
 				const sentinel = `LH_OFFLINE_SUBSCRIPTION_${randomUUID()}`;
 				let reached = 0;
 				const result = await provider.streamSimple({ ...model, ...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}) }, { messages: [{ role: "user", content: "Offline initialization only", timestamp: 0 }] }, {
-					...auth, maxRetries: 0, onPayload() { reached++; throw new Error(sentinel); },
+					...auth,
+					...(name === "openai-codex" ? { transport: "sse" } : {}),
+					maxRetries: 0,
+					onPayload() { reached++; throw new Error(sentinel); },
 				}).result();
 				assert.equal(reached, 1, `${name}/${model.api}: ${result.errorMessage}`);
 				assert.equal(result.errorMessage, sentinel);
@@ -139,9 +152,17 @@ async function probe(standalone) {
 			noNetwork();
 			console.log(`[smoke-provider-runtime] ${name}: public native OAuth and ${seenApis.size} transport APIs initialized offline`);
 		}
+		// Verify @agentclientprotocol/sdk resolves and evaluates inside the standalone payload.
+		const acpEntry = pathToFileURL(createRequire(entry.href).resolve("@agentclientprotocol/sdk")).href;
+		inside(fileURLToPath(acpEntry));
+		const acp = await import(acpEntry);
+		assert.equal(typeof acp.ClientApp, "function", "@agentclientprotocol/sdk: ClientApp missing");
+		assert.equal(typeof acp.ndJsonStream, "function", "@agentclientprotocol/sdk: ndJsonStream missing");
+		noNetwork();
+		console.log("[smoke-provider-runtime] @agentclientprotocol/sdk evaluated offline");
 		// Resolution/evaluation, not folder-exists checks. This also covers the
 		// previously missing transitive edge and permits legitimate nested deps.
-		for (const name of ["@google/genai", "google-auth-library", "gcp-metadata", "json-bigint", "bignumber.js"]) {
+		for (const name of ["@google/genai", "google-auth-library", "gcp-metadata", "json-bigint", "bignumber.js", "@agentclientprotocol/sdk"]) {
 			assert.ok([...loaded].some((file) => file.includes(`${path.sep}node_modules${path.sep}${name.replaceAll("/", path.sep)}${path.sep}`)),
 				`Google runtime chain was not loaded: ${name}`);
 		}

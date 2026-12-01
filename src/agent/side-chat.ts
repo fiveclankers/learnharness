@@ -20,9 +20,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { normalizeContext, type AssistantMessage, type Message, type Usage } from "@earendil-works/pi-ai";
 import { backgroundCaptureStream, createBackgroundCapture } from "./background-capture.ts";
+import { ANTIGRAVITY_PROVIDER } from "./antigravity-acp/constants.ts";
 import { CLAUDE_CODE_PROVIDER } from "./claude-code/constants.ts";
 import { providerEventObserver } from "./provider-events.ts";
 import { PATHS } from "../../config.ts";
@@ -91,6 +92,7 @@ export async function streamSideAnswer(opts: {
 	onText?: (text: string) => void;
 	/** Existing opt-in diagnostic identity, NOT a reusable provider session. */
 	chatId?: string;
+	threadId?: string;
 	runId?: string;
 }): Promise<SideAnswerResult> {
 	const now = Date.now();
@@ -114,8 +116,15 @@ export async function streamSideAnswer(opts: {
 	const providerEvents = opts.chatId ? providerEventObserver(opts.chatId, "sideQuestion") : undefined;
 	// OpenCode Go rejects requests without `x-opencode-session`; pi-ai derives
 	// it from this option. Claude Code treats it as a live process to resume,
-	// which a side question must never do.
-	const sessionId = opts.chatId && opts.engine.model.provider !== CLAUDE_CODE_PROVIDER ? opts.chatId : undefined;
+	// which a side question must never do. Antigravity, ChatGPT, and OpenAI
+	// Codex isolate each side thread into a domain-separated sessionId so it
+	// never collides with the main lesson's sessionId.
+	const provider = opts.engine.model.provider;
+	const sessionId = !opts.chatId || provider === CLAUDE_CODE_PROVIDER
+		? undefined
+		: provider === ANTIGRAVITY_PROVIDER || provider === "chatgpt" || provider === "openai-codex-subscription"
+			? `side:${createHash("sha256").update(JSON.stringify([opts.chatId, opts.threadId])).digest("hex").slice(0, 32)}`
+			: opts.chatId;
 	try {
 		const stream = backgroundCaptureStream(opts.engine.streamFn, capture)(opts.engine.model, normalizeContext({ systemPrompt: opts.instructions, messages, tools: [] }), {
 			signal: opts.signal,

@@ -37,6 +37,8 @@ import {
 	type QuestionDraft,
 	type TurnUsage,
 	type SessionPricing,
+	isModelsRefusal,
+	isProviderKeyRefusal,
 } from "../src/core";
 
 import { copyImmutableData, pendingPluginQuestionOf, pluginQuestionCallsOf } from "../src/core/index.ts";
@@ -163,6 +165,39 @@ export function pendingCallTool(messages: readonly LhMessage[], toolCallId: stri
 		}
 	}
 	return null;
+}
+
+export function isRefusalEnvelope(text: string): boolean {
+	if (!text) return false;
+	try {
+		const body = JSON.parse(text) as Record<string, unknown> | null;
+		if (!body || typeof body !== "object") return false;
+		const code = typeof body.code === "string" ? body.code : undefined;
+		const reason = typeof body.reason === "string" ? body.reason : undefined;
+		const error = typeof body.error === "string" ? body.error : undefined;
+		if (
+			code === "models_not_configured" ||
+			code === "provider_key_missing" ||
+			code === "model_unavailable" ||
+			reason === "models_not_configured" ||
+			reason === "provider_key_missing" ||
+			reason === "model_unavailable" ||
+			error === "models_not_configured" ||
+			error === "provider_key_missing" ||
+			error === "model_unavailable"
+		) {
+			return true;
+		}
+		if (isProviderKeyRefusal(error) || isModelsRefusal(error)) {
+			return true;
+		}
+		if (code === "models_not_configured" && Array.isArray(body.missing)) {
+			return true;
+		}
+		return false;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -983,22 +1018,20 @@ export class SessionModel {
 				// superseded request must never clear its successor's label.
 				if (this.evaluationOwner === controller) this.mutate(() => { this.evaluationOwner = null; });
 			}
-			if (res.status === 409) {
-				settleDelivery();
-				throw new Error("A turn is already running — try again in a moment.");
-			}
 			if (!res.ok) {
 				settleDelivery();
-				// Keep model/key refusal envelopes verbatim: the page's refusal
-				// flow parses them. Retry's 400s are ordinary user-facing
-				// guidance, so show their error text without JSON syntax.
-				let message = (await res.text()) || `The send failed (${res.status}).`;
-				if ((input.type === "retry" || input.type === "retry-question") && res.status === 400) {
-					try {
-						const refusal = JSON.parse(message) as { error?: unknown } | null;
-						if (typeof refusal?.error === "string" && refusal.error.length > 0) message = refusal.error;
-					} catch { /* Non-envelope failures keep their original text. */ }
+				const text = (await res.text().catch(() => "")) || "";
+				if ((res.status === 503 || res.status === 409) && isRefusalEnvelope(text)) {
+					throw new Error(text);
 				}
+				if (res.status === 409) {
+					throw new Error("A turn is already running — try again in a moment.");
+				}
+				let message = text || `The send failed (${res.status}).`;
+				try {
+					const refusal = JSON.parse(text) as { error?: unknown } | null;
+					if (typeof refusal?.error === "string" && refusal.error.length > 0) message = refusal.error;
+				} catch { /* Non-envelope failures keep their original text. */ }
 				throw new Error(message);
 			}
 			accepted = true;

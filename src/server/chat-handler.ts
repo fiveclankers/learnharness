@@ -7,7 +7,7 @@ import {
 	type TeachingAgent,
 } from "../agent/teacher-agent.ts";
 import { piEngineForSpec, type PiEngine } from "../agent/models.ts";
-import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, isSubscriptionProvider } from "../agent/subscription-connections.ts";
+import { connectionBackgroundAllowed as subscriptionBackgroundAllowed, connectionScopeCurrent, hasBackgroundConsentGate, isSubscriptionProvider } from "../agent/subscription-connections.ts";
 import { nativeSubscriptionError } from "../agent/subscription-stream.ts";
 import { chatGPTStreamError } from "../agent/chatgpt-stream.ts";
 import { SubscriptionRequestCycle, type SubscriptionDispatchLifecycle } from "../agent/subscription-request-cycle.ts";
@@ -100,7 +100,9 @@ import type {CallUsage} from "../core/contracts.ts";
 /** Fresh check only at new background-run admission; never cancel a run
  * already in progress when the opt-in is switched off. */
 function connectionBackgroundAllowed(provider: string): boolean {
-	return subscriptionBackgroundAllowed(provider) && (provider !== CLAUDE_CODE_PROVIDER || providerKeyPresent(provider));
+	return subscriptionBackgroundAllowed(provider)
+		&& (provider !== CLAUDE_CODE_PROVIDER || providerKeyPresent(provider))
+		&& (provider !== "antigravity" || providerKeyPresent(provider));
 }
 
 function settlementErrorText(error: unknown): string {
@@ -301,11 +303,17 @@ export async function handleChatInput(
 	// persist (nothing durable changes); wake-pipeline turns ride the same
 	// path. The affected tier is strong — the conversation chain's own tier
 	// (a chat.model override still resolves through it).
-	if (isSubscriptionProvider(conversation.provider)) {
+	const callPurpose = { background: input.type === "steers" || (input.type === "continue" && reconstructRequestCause(record.messages) !== "foreground") };
+	if (isSubscriptionProvider(conversation.provider) || conversation.provider === "antigravity") {
 		await refreshConnectionCatalog(conversation.provider);
-		if (input.type === "steers" && !connectionBackgroundAllowed(conversation.provider)) {
+		if (callPurpose.background && !connectionBackgroundAllowed(conversation.provider)) {
 			return Response.json({ error: "Background use is off for this connection. Automatic follow-up remains deferred in its queue." }, { status: 403 });
 		}
+	}
+	const bgModels = effectiveSettings().agent?.models;
+	const bgRoleUsesAntigravity = bgModels && Object.values(bgModels).some((spec) => spec?.provider === "antigravity");
+	if (bgRoleUsesAntigravity && conversation.provider !== "antigravity") {
+		await refreshConnectionCatalog("antigravity");
 	}
 	if (!providerKeyPresent(conversation.provider)) {
 		const envelope = providerKeyMissingEnvelope(conversation.provider, ["strong"]);
@@ -322,7 +330,6 @@ export async function handleChatInput(
 	// placement mirrors the BYOK/key gates — BEFORE appends and
 	// beginTurn, no liveness effects — and the record re-reads after
 	// because compaction appends the marker.
-	const callPurpose = { background: input.type === "steers" || (input.type === "continue" && reconstructRequestCause(record.messages) !== "foreground") };
 	let requestCycle: SubscriptionRequestCycle | undefined;
 	const tentativeSideIds = new Set<string>();
 	const admittedSideIds = new Set<string>();
@@ -463,6 +470,9 @@ export async function handleChatInput(
 		return true;
 	};
 	if (!submissionIsCurrent()) return staleSubmission();
+	if ((isSubscriptionProvider(conversation.provider) || conversation.provider === "antigravity") && callPurpose.background && !connectionBackgroundAllowed(conversation.provider)) {
+		return Response.json({ error: "Background use is off for this connection. Automatic follow-up remains deferred in its queue." }, { status: 403 });
+	}
 	// Recompute Retry eligibility on current truth, still before beginTurn.
 	// A compaction marker or another writer may have landed during awaits.
 	// These omissions affect ONLY the agent context, never the saved record.
@@ -585,7 +595,7 @@ export async function handleChatInput(
 	const sideContextBlocked = sideQuestions.length > 0 && !fitsSideContext(prospective);
 	// An automatic batch has not been admitted; refuse it without persisting
 	// its markers. Its existing caller retains/restores the queued work.
-	if (sideContextBlocked && isSubscriptionProvider(conversation.provider) && input.type === "steers") {
+	if (sideContextBlocked && hasBackgroundConsentGate(conversation.provider) && input.type === "steers") {
 		endTurn(chatId);
 		return new Response(sideBudgetError().message, { status: 400 });
 	}
@@ -692,7 +702,7 @@ export async function handleChatInput(
 				requestCycle?.rejectLocalRequest(rejected);
 				throw pendingSideBudgetError;
 			}
-			if (!requestCycle) admitSideContext(); // BYOK has no subscription admission gate
+			if (!requestCycle && !(conversation.provider === "antigravity" && callPurpose.background && !connectionBackgroundAllowed(conversation.provider))) admitSideContext(); // BYOK has no subscription admission gate
 		},
 		contextUpdates: (messages) => {
 			pendingSideBudgetError = undefined;
@@ -838,6 +848,10 @@ export async function handleChatInput(
 			onError: (error) => {
 				if (conversation.provider === "chatgpt") return chatGPTStreamError(String(error));
 				if (isSubscriptionProvider(conversation.provider)) return nativeSubscriptionError(conversation.provider, String(error));
+				if (conversation.provider === "antigravity") {
+					console.error(`[chat ${chatId}] antigravity turn error:`, error);
+					return error instanceof Error ? error.message : String(error);
+				}
 				console.error(`[chat ${chatId}] turn error:`, error);
 				return "An error occurred.";
 			},

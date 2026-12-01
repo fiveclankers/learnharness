@@ -6,6 +6,8 @@
  * file (and the adapter implementations in src/store/).
  */
 
+import path from "node:path";
+import { PATHS } from "../../config.ts";
 import { chatStore } from "../store/chats.ts";
 import { graphStore } from "../store/graph.ts";
 import { sourceOrganizationStore } from "../store/source-organization.ts";
@@ -15,6 +17,10 @@ import { themeStore } from "../store/themes.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
 import { configureWorkerRequestAdmission } from "../agent/worker-request-admission.ts";
+import { configureAntigravityPreferences, notifyAntigravityPolicyChange } from "../agent/antigravity-acp/state.ts";
+import { configureAntigravityProfileDir } from "../agent/antigravity-acp/binary.ts";
+import { configureAppHeldEnvVars } from "../agent/antigravity-acp/env.ts";
+import { authStore } from "../store/auth.ts";
 /** The wired adapters. Satisfies core/graph.ts's GraphDeps structurally. */
 export const stores = {
 	chatStore,
@@ -41,6 +47,13 @@ export function effectiveSettings(): EffectiveSettings {
 
 // Runtime policy is supplied at the composition root, never imported by agents.
 configureWorkerRequestAdmission(() => effectiveSettings().agent.workerRequestConcurrency);
+configureAppHeldEnvVars(() => Object.keys(authStore.authVars()));
+configureAntigravityPreferences(() => {
+	const raw = settingsStore.readSettings()?.antigravity;
+	return { enabled: raw?.enabled === true, allowBackgroundUse: raw?.allowBackgroundUse !== false };
+});
+configureAntigravityProfileDir(() => path.join(/* turbopackIgnore: true */ PATHS.data, "antigravity-profile"));
+notifyAntigravityPolicyChange();
 
 // Boot: register the custom endpoint (when configured) into piModels(); the
 // POST /api/custom-provider route re-syncs after every connect.

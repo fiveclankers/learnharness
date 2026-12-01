@@ -36,11 +36,11 @@
  * CMU title, z-50.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import type React from "react";
-import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings, CUSTOM_PROVIDER } from "@/src/core";
+import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings, CUSTOM_PROVIDER, isCustomProviderId } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
@@ -52,6 +52,7 @@ import { type ProviderKeyInfo, CUSTOM_PROVIDER_INFO, CustomEndpointSetup } from 
 import { ProviderMenuList } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
 import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
+import { AntigravityBackgroundAccess, AntigravityConnection } from "@/components/settings/antigravity-connection";
 import { defaultOrderLevel, populateLevel, THINKING_LABEL } from "@/components/thinking-default";
 import { ThinkingMenuList } from "@/components/settings/model-menu";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -128,6 +129,8 @@ export function SetupKeysBody({
 	value,
 	saving,
 	error,
+	loadError,
+	onRetryLoad,
 	menuOpen,
 	onToggleMenu,
 	onCloseMenu,
@@ -147,6 +150,8 @@ export function SetupKeysBody({
 	value: string;
 	saving: boolean;
 	error: string | null;
+	loadError?: string | null;
+	onRetryLoad?: () => void;
 	menuOpen: boolean;
 	onToggleMenu: () => void;
 	onCloseMenu?: () => void;
@@ -165,6 +170,16 @@ export function SetupKeysBody({
 			<p className="text-xs text-muted-foreground">
 				Choose your AI provider and paste its API key. You’ll pick your models next.
 			</p>
+			{loadError && (
+				<p role="alert" data-testid="setup-keys-fetch-error" className="text-xs text-error">
+					{loadError}{" "}
+					{onRetryLoad && (
+						<button type="button" onClick={onRetryLoad} data-testid="setup-keys-retry" className="underline">
+							Retry
+						</button>
+					)}
+				</p>
+			)}
 			<div className="flex flex-col gap-2">
 				<div ref={menuAnchor} className="relative max-w-96">
 					<button
@@ -228,9 +243,35 @@ export function SetupKeysBody({
 					</p>
 				)}
 			</div>
-			<div className="mt-2 border-t border-border/60 pt-4"><h3 className="mb-3 font-ui text-xs text-muted-foreground">Subscriptions</h3><SubscriptionConnections setup /></div>
+			<div className="mt-2 border-t border-border/60 pt-4">
+				<h3 className="mb-3 font-ui text-xs text-muted-foreground">Subscriptions</h3>
+				<div className="space-y-3">
+					<SubscriptionConnections setup />
+					<SetupAntigravityTrigger />
+				</div>
+			</div>
 		</div>
 	);
+}
+
+function SetupAntigravityTrigger() {
+	const [open, setOpen] = useState(false);
+	if (!open) {
+		return (
+			<div className="flex items-center justify-between gap-3" data-testid="setup-antigravity-trigger">
+				<span className="font-ui text-xs text-foreground">Antigravity (Google)</span>
+				<button
+					type="button"
+					onClick={() => setOpen(true)}
+					data-testid="setup-antigravity-open"
+					className="inline-flex h-7 items-center rounded-sm border border-border bg-background px-2.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+				>
+					Set up…
+				</button>
+			</div>
+		);
+	}
+	return <AntigravityConnection setup />;
 }
 
 function prefillLevels(body: ModelsBody | undefined): Partial<Record<ModelSlotName, ThinkingLevel>> {
@@ -273,11 +314,13 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 	// menu-open bit (the slot menus' dismissal machinery covers it too —
 	// see the trigger testid branch below).
 	const [keyProviders, setKeyProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
+	const [keyProvidersError, setKeyProvidersError] = useState<string | null>(null);
 	const [keyProvider, setKeyProvider] = useState<ProviderKeyInfo | null>(null);
 	const [keyValue, setKeyValue] = useState("");
 	const [keySaving, setKeySaving] = useState(false);
 	const [keyError, setKeyError] = useState<string | null>(null);
 	const [keyMenuOpen, setKeyMenuOpen] = useState(false);
+	const [forceKeysStage, setForceKeysStage] = useState(false);
 	// Stage 1's provider-picker trigger wrapper — the shared shell's anchor.
 	// Stage 2's slot menus anchor by anchorTestid instead — see the slot
 	// MenuShell below for why a freshly attached ref cannot work there.
@@ -292,14 +335,36 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		if (section === "keys") setKeysTick((t) => t + 1);
 	});
 
-	useEffect(() => {
+	const loadKeyProviders = useCallback(() => {
 		let cancelled = false;
+		setKeyProvidersError(null);
 		fetch("/api/keys")
-			.then((r) => r.json())
-			.then((b: { providers?: ProviderKeyInfo[] }) => { if (!cancelled) setKeyProviders(b.providers ?? []); })
-			.catch(() => { if (!cancelled) setKeyProviders([]); });
-		return () => { cancelled = true; };
-	}, [keysTick]);
+			.then(async (r) => {
+				if (!r.ok) {
+					const b = (await r.json().catch(() => ({}))) as { error?: string };
+					throw new Error(b.error ?? `Failed to load providers (${r.status})`);
+				}
+				return r.json();
+			})
+			.then((b: { providers?: ProviderKeyInfo[] }) => {
+				if (!cancelled) {
+					setKeyProviders(b.providers ?? []);
+					setKeyProvidersError(null);
+				}
+			})
+			.catch((err: unknown) => {
+				if (!cancelled) {
+					setKeyProvidersError(err instanceof Error ? err.message : "Failed to load providers.");
+				}
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	useEffect(() => {
+		return loadKeyProviders();
+	}, [loadKeyProviders, keysTick]);
 
 	useEffect(() => {
 		if (!catalog) return;
@@ -323,8 +388,9 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		});
 	}, [catalog]);
 
-	const stage = setupStage(catalog?.providers ?? null);
-	const closeAfterConnection = stage === "pickers" && providerStageSeen.current && savedSlotsConfigured(catalog?.slots);
+	const naturalStage = setupStage(catalog?.providers ?? null);
+	const stage = forceKeysStage ? "keys" : naturalStage;
+	const closeAfterConnection = stage === "pickers" && providerStageSeen.current && savedSlotsConfigured(catalog?.slots) && !forceKeysStage;
 	useEffect(() => {
 		if (stage === "keys") providerStageSeen.current = true;
 		if (closeAfterConnection && !connectionCloseRequested.current) {
@@ -383,6 +449,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		}
 		setKeyProvider(null);
 		setKeyValue("");
+		setForceKeysStage(false);
 		notifySettingsSaved("keys");
 	}
 
@@ -420,10 +487,12 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 		value={keyValue}
 		saving={keySaving}
 		error={keyError}
+		loadError={keyProvidersError}
+		onRetryLoad={loadKeyProviders}
 		menuOpen={keyMenuOpen}
 		menuAnchor={keyTriggerRef}
-		isCustom={keyProvider?.id === CUSTOM_PROVIDER.id}
-		onCustomSaved={() => { setKeyProvider(null); notifySettingsSaved("keys"); }}
+		isCustom={isCustomProviderId(keyProvider?.id ?? "")}
+		onCustomSaved={() => { setKeyProvider(null); setForceKeysStage(false); notifySettingsSaved("keys"); }}
 		onToggleMenu={() => setKeyMenuOpen((v) => !v)}
 		onCloseMenu={() => setKeyMenuOpen(false)}
 		onPick={(p) => { setKeyProvider(p); setKeyMenuOpen(false); setKeyError(null); }}
@@ -459,7 +528,19 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 				{stage === "loading" ? (
 					!failed && <p data-testid="setup-stage-loading" role="status" className="px-6 py-5 text-xs text-muted-foreground">Loading models…</p>
 				) : stage === "keys" ? (
-					<div className="flex flex-col px-6 py-5">{keysBody}</div>
+					<div className="flex flex-col px-6 py-5">
+						{catalog?.providers?.some((p) => p.keyPresent) && (
+							<button
+								type="button"
+								data-testid="setup-back-to-pickers"
+								onClick={() => setForceKeysStage(false)}
+								className="mb-2 self-start text-xs text-muted-foreground hover:text-foreground underline underline-offset-2"
+							>
+								← Back to model selection
+							</button>
+						)}
+						{keysBody}
+					</div>
 				) : (
 					<div className="flex flex-col gap-4 overflow-y-auto px-6 py-5" data-testid="setup-stage-pickers">
 						<p className="text-xs text-muted-foreground">
@@ -473,7 +554,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 							const levelsForEntry = metadata?.supportedLevels ?? (entry ? Object.keys(THINKING_LABEL) : []);
 							const available = catalog?.models ?? (failed ? [] : undefined);
 							const slotCatalog = slot === "vision"
-								? available?.filter((m) => m.input.includes("image") || m.provider === CUSTOM_PROVIDER.id)
+								? available?.filter((m) => m.input.includes("image") || isCustomProviderId(m.provider))
 								: available;
 							return (
 								<div key={slot} data-testid={`setup-slot-${slot}`} className="flex flex-col gap-1.5">
@@ -489,7 +570,7 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 										)}
 									</span>
 									<span className="text-xs text-muted-foreground/70">{SLOT_META[slot].roster}</span>
-									{slot !== "strong" && <><ChatGPTBackgroundAccess provider={entry?.provider} /><NativeSubscriptionBackgroundAccess provider={entry?.provider} /></>}
+									{slot !== "strong" && <><ChatGPTBackgroundAccess provider={entry?.provider} /><NativeSubscriptionBackgroundAccess provider={entry?.provider} /><AntigravityBackgroundAccess provider={entry?.provider} /></>}
 									<div className="flex items-center gap-2">
 										<div className="relative flex-1">
 											<Hint label={entry ? `${entry.provider}:${entry.id}` : "Pick a model…"}>
@@ -592,17 +673,27 @@ function OpenSetupDialog({ onClose, onDone }: SetupDialogProps) {
 								</div>
 							);
 						})}
-						<div className="flex items-center gap-3">
+						<div className="flex items-center justify-between gap-3 pt-2">
 							<button
 								type="button"
-								data-testid="setup-save"
-								disabled={!allPicked || saving}
-								onClick={() => void save()}
-								className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+								data-testid="setup-back-to-keys"
+								onClick={() => setForceKeysStage(true)}
+								className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-muted-foreground transition-colors hover:border-muted-foreground/50 hover:text-foreground"
 							>
-								{saving ? "Saving…" : "Save models"}
+								Back / Add another provider
 							</button>
-							{error && <p className="text-xs text-error">{error}</p>}
+							<div className="flex items-center gap-3">
+								<button
+									type="button"
+									data-testid="setup-save"
+									disabled={!allPicked || saving}
+									onClick={() => void save()}
+									className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+								>
+									{saving ? "Saving…" : "Save models"}
+								</button>
+								{error && <p className="text-xs text-error">{error}</p>}
+							</div>
 						</div>
 					</div>
 				)}

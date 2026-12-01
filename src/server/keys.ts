@@ -44,6 +44,7 @@ import {
 	AUTH_PROVIDER_KEYS,
 	AUTH_PROVIDER_ENV_VARS,
 	CUSTOM_PROVIDER,
+	isCustomProviderId,
 	type AuthKeyInfo,
 	type AuthKeyStatus,
 	genericProviderKeyGuard,
@@ -57,7 +58,9 @@ import { isSubscriptionProvider, subscriptionConnected } from "../agent/subscrip
 import { customProviderAvailable, installCustomProviderSource } from "./custom-provider.ts";
 import { claudeCodeAvailable } from "./claude-code-config.ts";
 import { CLAUDE_CODE_PROVIDER } from "../agent/claude-code/constants.ts";
-import { CUSTOM_AUTH_BINDING } from "../core/custom-provider-auth.ts";
+import { ANTIGRAVITY_PROVIDER } from "../core/contracts/antigravity.ts";
+import { antigravityAvailable } from "../agent/antigravity-acp/state.ts";
+import { CUSTOM_AUTH_BINDING, CUSTOM_CREDENTIAL_PREFIX, isReservedCustomAuthKey } from "../core/custom-provider-auth.ts";
 
 // Shared HMR-stable provenance lets external CLIs exclude file-only injections
 // without importing this store-backed module into the agent layer.
@@ -66,7 +69,7 @@ import { authEnvRecord as boot } from "../core/auth-env.ts";
 /** Ordinary writable key names. Custom auth writes must use the atomic
  * endpoint-binding seam, never the generic single-key API. */
 export function isWritableAuthKey(id: string): boolean {
-	return id !== CUSTOM_AUTH_BINDING && id !== CUSTOM_PROVIDER.envVar && (isKnownAuthKey(id) || isProviderEnvVar(id));
+	return !isReservedCustomAuthKey(id) && (isKnownAuthKey(id) || isProviderEnvVar(id));
 }
 
 /** The settings page's provider dropdown: every pi-ai provider that takes
@@ -92,7 +95,11 @@ export function envKeysIgnored(): boolean {
  */
 export function initAuthEnv(): void {
 	const record = boot();
-	const fileVars = Object.fromEntries(Object.entries(authStore.authVars()).filter(([name]) => name !== CUSTOM_AUTH_BINDING));
+	const fileVars = Object.fromEntries(
+		Object.entries(authStore.authVars()).filter(
+			([name]) => !name.startsWith(CUSTOM_AUTH_BINDING) && !name.startsWith(CUSTOM_CREDENTIAL_PREFIX),
+		),
+	);
 	const managed = new Set<string>([
 		...Object.keys(fileVars),
 		...AUTH_KEYS.map((k) => k.id),
@@ -113,12 +120,24 @@ export function initAuthEnv(): void {
 	} else if (record.realEnv.size === 0 && record.fillGap.size === 0) {
 		// First init in this process: what's already in the env is REAL env.
 		for (const name of managed) {
-			if (process.env[name] !== undefined) record.realEnv.add(name);
+			const v = process.env[name];
+			if (v !== undefined && v.trim().length > 0) record.realEnv.add(name);
+		}
+	}
+	// Clean up any fill-gap reflections whose file key was removed or blanked
+	for (const name of Array.from(record.fillGap)) {
+		if (!record.realEnv.has(name) && (!(name in fileVars) || (fileVars[name]?.trim().length ?? 0) === 0)) {
+			delete process.env[name];
+			record.fillGap.delete(name);
 		}
 	}
 	for (const [name, value] of Object.entries(fileVars)) {
 		if (!isManagedName(name)) continue;
-		if (process.env[name] === undefined) {
+		// A blank/whitespace file entry is not a credential. Never reflect it,
+		// and drop a stale reflection of our own so it cannot linger as if the
+		// key were still configured.
+		if (value.trim().length === 0) continue;
+		if (!record.realEnv.has(name) && (process.env[name] === undefined || record.fillGap.has(name))) {
 			process.env[name] = value;
 			record.fillGap.add(name);
 		}
@@ -128,7 +147,8 @@ export function initAuthEnv(): void {
 /** Is this env-var name one the keys system manages (curated, provider,
  *  or held in the file)? */
 function isManagedName(name: string): boolean {
-	return name !== CUSTOM_AUTH_BINDING && (isWritableAuthKey(name) || name in authStore.authVars());
+	const reservedStorage = name.startsWith(CUSTOM_AUTH_BINDING) || name.startsWith(CUSTOM_CREDENTIAL_PREFIX);
+	return !reservedStorage && (isWritableAuthKey(name) || name in authStore.authVars());
 }
 
 /**
@@ -146,27 +166,34 @@ export function resolveKeyStatuses(
 ): AuthKeyStatus[] {
 	const ids = new Set<string>([...AUTH_KEYS.map((k) => k.id), ...Object.keys(fileVars)]);
 	for (const envVar of providerEnvVars) {
-		if (env[envVar] !== undefined || fileVars[envVar] !== undefined) ids.add(envVar);
+		const ev = env[envVar];
+		const fv = fileVars[envVar];
+		if ((ev !== undefined && ev.trim().length > 0) || (fv !== undefined && fv.trim().length > 0)) ids.add(envVar);
 	}
 	const rows: AuthKeyStatus[] = [];
 	for (const id of ids) {
-		if (id === CUSTOM_AUTH_BINDING) continue;
+		if (id.startsWith(CUSTOM_AUTH_BINDING) || id.startsWith(CUSTOM_CREDENTIAL_PREFIX)) continue;
 		const envValue = env[id];
 		const fileValue = fileVars[id];
 		const isRealEnv = realEnv.has(id);
+		const envConfigured = envValue !== undefined && envValue.trim().length > 0;
+		const fileConfigured = fileValue !== undefined && fileValue.trim().length > 0;
 		// Env wins: the live value is the env's when set (real or reflected —
 		// post fill-gap the file's values LIVE in env, so realEnv is what
 		// distinguishes a REAL env var from the store's own reflection).
-		const live = envValue !== undefined ? envValue : fileValue;
+		const live = envConfigured ? envValue : fileValue;
+		// An empty/whitespace value is NOT a credential: it must read as
+		// unconfigured, never as a present-but-blank key.
+		const present = live !== undefined && live.trim().length > 0;
 		rows.push({
 			id,
 			info: AUTH_KEYS.find((k) => k.id === id) ?? null,
-			present: live !== undefined,
+			present,
 			// Custom keys may be one character: even a masked suffix can expose
 			// the entire credential. Preserve inventory, return no key characters.
-			masked: live !== undefined ? id === CUSTOM_PROVIDER.envVar ? "••••" : `${maskKey(live)} (${live.trim().length} chars)` : null,
-			source: isRealEnv ? "env" : live !== undefined ? "file" : "none",
-			shadowedByEnv: isRealEnv && fileValue !== undefined && envValue !== fileValue,
+			masked: present ? id === CUSTOM_PROVIDER.envVar ? "••••" : `${maskKey(live!)} (${live!.trim().length} chars)` : null,
+			source: !present ? "none" : isRealEnv && envConfigured ? "env" : "file",
+			shadowedByEnv: present && isRealEnv && envConfigured && fileConfigured && envValue !== fileValue,
 		});
 	}
 	return rows;
@@ -182,12 +209,18 @@ export function keyStatuses(): AuthKeyStatus[] {
  *  STT route was the one cold-boot hole: a first-ever request to it would
  *  otherwise read env before any fill-gap ran). */
 export function keyValue(id: string): string | undefined {
-	if (id === CUSTOM_AUTH_BINDING) return undefined;
+	if (id.startsWith(CUSTOM_AUTH_BINDING) || id.startsWith(CUSTOM_CREDENTIAL_PREFIX)) return undefined;
 	// The fresh-user switch: ONLY the file store counts (belt-and-
 	// suspenders — the boot deletion already emptied the env; this guards
 	// any env key reintroduced after boot).
-	if (envKeysIgnored()) return authStore.authVars()[id];
-	return process.env[id] ?? authStore.authVars()[id];
+	const fileVal = authStore.authVars()[id];
+	if (envKeysIgnored()) {
+		return fileVal !== undefined && fileVal.trim().length > 0 ? fileVal : undefined;
+	}
+	const envVal = process.env[id];
+	if (envVal !== undefined && envVal.trim().length > 0) return envVal;
+	if (fileVal !== undefined && fileVal.trim().length > 0) return fileVal;
+	return undefined;
 }
 
 /** The key-presence truth for one model provider (provider-key interlude,
@@ -197,10 +230,11 @@ export function keyValue(id: string): string | undefined {
  * (gate by what would run). Providers absent from AUTH_PROVIDER_KEYS take
  * no key at all: nothing to gate, present by definition. */
 export function providerKeyPresent(provider: string): boolean {
-	if (provider === CUSTOM_PROVIDER.id) return customProviderAvailable();
+	if (isCustomProviderId(provider)) return customProviderAvailable(provider);
 	// Explicit opt-in + installation only, never authentication readiness.
 	// Consulted at admission, not inside already-running agent loops.
 	if (provider === CLAUDE_CODE_PROVIDER) return claudeCodeAvailable();
+	if (provider === ANTIGRAVITY_PROVIDER) return antigravityAvailable();
 	if (isSubscriptionProvider(provider)) return subscriptionConnected(provider);
 	const info = AUTH_PROVIDER_KEYS.find((p) => p.id === provider);
 	return !info || keyValue(info.envVar) !== undefined || (info.legacyEnvVar !== undefined && keyValue(info.legacyEnvVar) !== undefined);
@@ -213,7 +247,7 @@ export function providerKeyPresent(provider: string): boolean {
  * reports shadowedByEnv so the page can explain it).
  */
 export function saveKey(id: string, value: string): { ok: true; status: AuthKeyStatus } | { ok: false; error: string } {
-	if (id === CUSTOM_PROVIDER.envVar || id === CUSTOM_AUTH_BINDING) return { ok: false, error: "Use the custom endpoint editor" };
+	if (isReservedCustomAuthKey(id)) return { ok: false, error: "Use the custom endpoint editor" };
 	const shape = isProviderEnvVar(id) ? genericProviderKeyGuard(id, value) : validateKeyShape(id, value);
 	if (!shape.ok) return { ok: false, error: shape.error };
 	const trimmed = value.trim();
@@ -233,10 +267,10 @@ export function saveKey(id: string, value: string): { ok: true; status: AuthKeyS
  * wins) and the status shows the key still present from env.
  */
 export function deleteKey(id: string): AuthKeyStatus {
-	if (id === CUSTOM_PROVIDER.envVar || id === CUSTOM_AUTH_BINDING) throw new Error("Use the custom endpoint editor");
+	if (isReservedCustomAuthKey(id)) throw new Error("Use the custom endpoint editor");
 	authStore.deleteAuthVar(id);
 	const record = boot();
-	if (record.fillGap.has(id) && !record.realEnv.has(id)) {
+	if (!record.realEnv.has(id)) {
 		delete process.env[id];
 		record.fillGap.delete(id);
 	}

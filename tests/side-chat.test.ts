@@ -569,4 +569,53 @@ describe("side chat provider routing", () => {
 		assert.equal(lines.at(-1)!.type, "done");
 		assert.equal(seen, chat.id);
 	});
+
+	it("isolates antigravity, chatgpt, and openai-codex-subscription into deterministic side:<32-hex> sessionIds while omitting claude-code", async () => {
+		const { streamSideAnswer } = await import("../src/agent/side-chat.ts");
+		const { ANTIGRAVITY_PROVIDER } = await import("../src/agent/antigravity-acp/constants.ts");
+		const { CLAUDE_CODE_PROVIDER } = await import("../src/agent/claude-code/constants.ts");
+
+		const runFor = async (provider: string, chatId: string, threadId: string) => {
+			const faux = createFauxCore({});
+			faux.appendResponses([() => fauxAssistantMessage("Ok.")]);
+			let seen: string | undefined;
+			let hasSessionIdKey = false;
+			const engine: PiEngine = {
+				model: { ...faux.getModel(), provider, id: "fixture-model" },
+				streamFn: (model, context, options) => {
+					hasSessionIdKey = Boolean(options && "sessionId" in options);
+					seen = options?.sessionId;
+					return faux.streamSimple(model, context, options);
+				},
+			};
+			const res = await streamSideAnswer({
+				engine,
+				instructions: "SIDE",
+				turns: [{ role: "user", text: "why?" }],
+				chatId,
+				threadId,
+			});
+			assert.equal(res.outcome, "done");
+			return { seen, hasSessionIdKey };
+		};
+
+		for (const provider of [ANTIGRAVITY_PROVIDER, "chatgpt", "openai-codex-subscription"]) {
+			const a1 = await runFor(provider, "chat_123", "side_t1");
+			const a2 = await runFor(provider, "chat_123", "side_t1");
+			const b = await runFor(provider, "chat_123", "side_t2");
+			assert.ok(a1.seen, `${provider} must receive a sessionId`);
+			assert.match(a1.seen, /^side:[0-9a-f]{32}$/, `${provider} sessionId must be side:<32-hex>`);
+			assert.ok(a1.seen.length <= 64, `${provider} sessionId <= 64 chars`);
+			assert.notEqual(a1.seen, "chat_123");
+			assert.equal(a1.seen, a2.seen, `${provider} sessionId must be deterministic for same chatId+threadId`);
+			assert.notEqual(a1.seen, b.seen, `${provider} sessionId must differ across threadIds`);
+		}
+
+		const claude = await runFor(CLAUDE_CODE_PROVIDER, "chat_123", "side_t1");
+		assert.equal(claude.hasSessionIdKey, false);
+		assert.equal(claude.seen, undefined);
+
+		const opencode = await runFor("opencode-go", "chat_123", "side_t1");
+		assert.equal(opencode.seen, "chat_123");
+	});
 });

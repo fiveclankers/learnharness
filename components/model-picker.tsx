@@ -41,8 +41,9 @@ export function catalogLimits(catalog: Pick<ModelCatalogResponse, "models">): Ma
  * no-factory-fallback language: the UI never presents a default model).
  */
 export function ModelControl({ chatId, onModelChange }: { chatId?: string; onModelChange?: (model: string | undefined) => void }) {
-	const { catalog, refresh } = useModelCatalog();
+	const { catalog, failed, refresh } = useModelCatalog();
 	const [models, setModels] = useState<ModelsSettings | undefined>();
+	const [settingsError, setSettingsError] = useState<string | null>(null);
 	// A successful read with no settings is a legacy session; undefined
 	// means no session record is known yet, not permission to inherit Strong.
 	const [session, setSession] = useState<{ settings?: ChatSettings }>();
@@ -59,6 +60,8 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// unstamped session — exactly what the engine resolves); draft mode
 	// reads the models section alone.
 	const readRecord = useCallback(() => {
+		setSettingsError(null);
+		setModels(undefined);
 		if (chatId) {
 			fetch(`/api/chats/${chatId}`)
 				.then((r) => { if (!r.ok) throw new Error(`session read failed: ${r.status}`); return r.json() as Promise<{ settings?: ChatSettings }>; })
@@ -68,12 +71,10 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				});
 		}
 		fetch("/api/settings")
-			.then((r) => r.json() as Promise<{ settings: { models?: ModelsSettings } | null }>)
-			.then((body) => setModels(body.settings?.models ?? undefined))
+			.then((r) => { if (!r.ok) throw new Error(`settings read failed: ${r.status}`); return r.json() as Promise<{ settings: { models?: ModelsSettings } | null }>; })
+			.then((body) => setModels(body.settings?.models ?? {}))
 			.catch(() => {
-				/* the record fetch failing leaves the control read-only
-				   ("—" triggers, closed menus) — same posture as a
-				   catalog failure */
+				setSettingsError("Could not load model settings. Retry before changing the default model.");
 			});
 	}, [chatId]);
 
@@ -144,6 +145,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 	// model + thinkingLevel within the strong slot.
 	const save = useCallback(
 		async (next: ModelsSettings) => {
+			if (settingsError || models === undefined) return;
 			setError(null);
 			try {
 				const res = await fetch("/api/settings/models", {
@@ -169,7 +171,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 				setError("Could not reach the server — try again.");
 			}
 		},
-		[],
+		[models, settingsError],
 	);
 
 	// The session write seam (chat mode): PUT the per-chat settings route
@@ -210,11 +212,12 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 			if (chatId) {
 				void saveChat({ model: { provider, id }, thinkingLevel: level });
 			} else {
+				if (settingsError || models === undefined) return;
 				// composeSlotModel's empty-string convention: no level = unset.
 				void save(composeSlotModel(models, "strong", provider, id, level ?? ""));
 			}
 		},
-		[chatId, models, save, saveChat],
+		[chatId, models, settingsError, save, saveChat],
 	);
 
 	// Shortcut seams (keyboard wave A): ⌘K opens the model menu (the
@@ -312,7 +315,18 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					menuClass="flex w-[22rem] flex-col rounded-xl border bg-card p-2 text-xs shadow-xl"
 				>
 					{error && <div className="mb-1.5 text-destructive">{error}</div>}
-					<ModelMenuList
+					{settingsError && (
+						<div role="alert" className="mb-1.5 text-destructive">
+							{settingsError} <button type="button" onClick={readRecord} className="underline">Retry</button>
+						</div>
+					)}
+					{failed ? (
+						<div role="alert" className="text-destructive">
+							Could not load models. <button type="button" onClick={refresh} className="underline">Retry</button>
+						</div>
+					) : !chatId && models === undefined ? (
+						!settingsError && <div>Loading model settings…</div>
+					) : <ModelMenuList
 						models={catalog?.models}
 						effectiveId={effectiveId}
 						effectiveProvider={effectiveProvider}
@@ -324,7 +338,7 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 									? "This session's model"
 									: "Strong tier — the default for new sessions"
 						}
-					/>
+					/>}
 				</MenuShell>
 			)}
 
@@ -335,13 +349,17 @@ export function ModelControl({ chatId, onModelChange }: { chatId?: string; onMod
 					preferredSide="up"
 					menuClass="flex w-44 flex-col gap-0.5 rounded-xl border bg-card p-2 text-xs shadow-xl"
 				>
-					<ThinkingMenuList
+					{failed ? (
+						<div role="alert" className="text-destructive">
+							Could not load models. <button type="button" onClick={refresh} className="underline">Retry</button>
+						</div>
+					) : <ThinkingMenuList
 						levels={catalog ? levels : []}
 						effectiveLevel={effectiveLevel}
 						onPick={(level) => apply(effectiveProvider ?? "", effectiveId ?? "", level as ThinkingLevel)}
 						empty={catalog ? (effectiveId ? `${prettyModel(effectiveId)} has no thinking levels.` : "Pick a model first.") : "Loading…"}
 						footer="Levels this model actually supports"
-					/>
+					/>}
 					{error && <div className="mt-1 text-destructive">{error}</div>}
 				</MenuShell>
 			)}
