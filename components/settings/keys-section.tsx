@@ -592,45 +592,43 @@ export function KeysSection({
 
 	async function saveKey(id: string, value: string): Promise<string | null> {
 		invalidateReloads();
-		try {
-			const res = await fetch(`/api/keys/${id}`, {
-				method: "PUT",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ value }),
-			});
-			if (!res.ok) {
-				recoverReloadIfNeeded();
-				const body = (await res.json().catch(() => ({}))) as { error?: string };
-				return body.error ?? `Save failed (${res.status})`;
-			}
-			await reload();
-			// The cross-surface keys signal (zero-keys wave): the zero-keys pill,
-			// the setup dialog's stage advance, and any other keys reader hear
-			// that a key landed — deletions included (see deleteKey below).
-			notifySettingsSaved("keys");
-			return null;
-		} catch (err: unknown) {
+		const res = await fetch(`/api/keys/${id}`, {
+			method: "PUT",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ value }),
+		}).catch(() => null);
+		if (!res) {
 			recoverReloadIfNeeded();
-			return err instanceof Error ? err.message : "Save failed. Check your connection.";
+			return "Could not confirm save. Check your connection and try again.";
 		}
+		if (!res.ok) {
+			recoverReloadIfNeeded();
+			const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+			return typeof body?.error === "string" ? body.error : `Save failed (${res.status})`;
+		}
+		await reload();
+		// The cross-surface keys signal (zero-keys wave): the zero-keys pill,
+		// the setup dialog's stage advance, and any other keys reader hear
+		// that a key landed — deletions included (see deleteKey below).
+		notifySettingsSaved("keys");
+		return null;
 	}
 
 	async function deleteKey(id: string): Promise<string | null> {
 		invalidateReloads();
-		try {
-			const res = await fetch(`/api/keys/${id}`, { method: "DELETE" });
-			if (!res.ok) {
-				recoverReloadIfNeeded();
-				const body = (await res.json().catch(() => ({}))) as { error?: string };
-				return body.error ?? `Delete failed (${res.status})`;
-			}
-			await reload();
-			notifySettingsSaved("keys");
-			return null;
-		} catch (err: unknown) {
+		const res = await fetch(`/api/keys/${id}`, { method: "DELETE" }).catch(() => null);
+		if (!res) {
 			recoverReloadIfNeeded();
-			return err instanceof Error ? err.message : "Delete failed. Check your connection.";
+			return "Could not confirm deletion. Check your connection and try again.";
 		}
+		if (!res.ok) {
+			recoverReloadIfNeeded();
+			const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+			return typeof body?.error === "string" ? body.error : `Delete failed (${res.status})`;
+		}
+		await reload();
+		notifySettingsSaved("keys");
+		return null;
 	}
 
 	/** Forget one custom endpoint (config + key server-side). */

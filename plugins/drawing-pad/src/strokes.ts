@@ -1,15 +1,18 @@
 /** Adapted from hrdkj/learnharness, codex/handwriting-contribution (48dd022).
  * See THIRD-PARTY.md. Coordinates and pressure remain in unrestricted world space. */
 export interface Point { x: number; y: number; pressure: number }
+/** A "clear" entry has no points: it hides everything before it, and Undo removes it. */
 export interface Stroke {
-  tool: "pen" | "eraser";
+  tool: "pen" | "eraser" | "clear";
   points: Point[];
   /** Explicit hex color for this pen stroke; undefined = theme-adaptive default ink (draft.color). */
   color?: string;
   /** Stroke thickness/weight multiplier (default 1). */
   size?: number;
 }
-export type Tool = Stroke["tool"] | "hand";
+export type Tool = "pen" | "eraser" | "hand";
+/** True when the history's newest entry is a Clear. */
+export function endsInClear(history: readonly Stroke[]): boolean { return history.at(-1)?.tool === "clear"; }
 
 export interface PenColorPreset {
   readonly color: string | undefined;
@@ -129,12 +132,13 @@ export function visibleStrokes(history: readonly Stroke[]): readonly Stroke[] {
   if (!visible) {
     if (extendsLast(history)) {
       const stroke = history.at(-1)!;
-      visible = stroke.tool === "pen" ? stroke.points.length ? [...last!.visible, stroke] : last!.visible : erase(last!.visible, stroke);
+      visible = stroke.tool === "clear" ? [] : stroke.tool === "pen" ? stroke.points.length ? [...last!.visible, stroke] : last!.visible : erase(last!.visible, stroke);
     } else {
       // Both arrays `erase` can return here are owned by this loop.
       let replay: Stroke[] = [];
       for (const stroke of history) {
-        if (stroke.tool === "pen" && stroke.points.length) replay.push(stroke);
+        if (stroke.tool === "clear") replay = [];
+        else if (stroke.tool === "pen" && stroke.points.length) replay.push(stroke);
         else if (stroke.tool === "eraser") replay = erase(replay, stroke) as Stroke[];
       }
       visible = replay;

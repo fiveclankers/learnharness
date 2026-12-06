@@ -39,7 +39,7 @@ Conclude with `probe_done` when the goal is clear and the evidence about the lea
 
 If the learner demonstrated what the lesson needs within the IAT / NEST / CUET scope, there is no reason to keep escalating until they miss.
 
-Call `probe_done` once, with no question outstanding. After it succeeds, say a short closing sentence and end your turn.
+Call `probe_done` once, with no question outstanding. Calling it cleanly ends your turn immediately and hands off to the teaching phase; the assessment card already presents your summary to the learner.
 
 ## Grounding — the learner's material, not their description of it
 
