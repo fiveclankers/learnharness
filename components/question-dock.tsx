@@ -944,7 +944,7 @@ function QuestionDockForm({
 									</span>
 								)}
 							</span>
-							<span>
+							<span className="min-w-0 flex-1">
 								<ToolContentResponse>{opt.label}</ToolContentResponse>
 								{kind !== "quiz" && opt.description && (
 									// Option subtext renders in Source Sans 3 (owner's mockup);
@@ -1195,7 +1195,7 @@ function QuestionDockForm({
 					)}
 					<div className="flex items-center justify-between gap-2 p-1">
 						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
-								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
+								{compactionRunning ? "compacting session…" : <span className="hidden sm:inline">↵ submits · ⇧↵ newline</span>}
 						</span>
 						<Button
 							type="submit"

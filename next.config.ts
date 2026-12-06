@@ -4,7 +4,38 @@ import { MAX_IMPORT_BODY_BYTES } from "./lib/notes-import-limits.ts";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string; homepage: string };
 
+function parseAllowedDevHostnames(raw: string | undefined): string[] {
+	if (!raw) return [];
+	const hosts: string[] = [];
+	for (const entry of raw.split(",")) {
+		const trimmed = entry.trim();
+		if (!trimmed) continue;
+		try {
+			const parsed = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
+			if (parsed.hostname) hosts.push(parsed.hostname.toLowerCase());
+		} catch {
+			hosts.push(trimmed.toLowerCase());
+		}
+	}
+	return hosts;
+}
+
+const lanDevOrigins = process.env.LH_ALLOW_LAN === "1"
+	? [
+			"192.168.*.*",
+			"10.*.*.*",
+			...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*.*`),
+			"100.*.*.*",
+			"*.local",
+			"**.local",
+			"*.ts.net",
+			"**.ts.net",
+		]
+	: [];
+const allowedDevOrigins = [...new Set([...lanDevOrigins, ...parseAllowedDevHostnames(process.env.LH_ALLOWED_HOSTS)])];
+
 const nextConfig: NextConfig = {
+	...(allowedDevOrigins.length > 0 ? { allowedDevOrigins } : {}),
 	// Public build metadata only; no new runtime Electron version API.
 	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage },
 	// Leave multipart headroom above the 25 MiB file allowance. This is a

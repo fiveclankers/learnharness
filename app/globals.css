@@ -859,3 +859,21 @@ body {
 	outline: 1px solid var(--border);
 	border-radius: 0.25rem;
 }
+
+@media (max-width: 639px) {
+	.lh-transcript-column {
+		padding-inline: 0.75rem;
+	}
+	.katex-display,
+	[data-testid="md-table"] > .overflow-x-auto,
+	[data-streamdown="code-block-body"],
+	[data-session-surface] [data-streamdown="inline-code"],
+	[data-session-surface] :not(.katex-display) > .katex,
+	[data-session-surface] .lh-nobreak {
+		-webkit-overflow-scrolling: touch;
+	}
+	[data-streamdown="mermaid"] {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+	}
+}

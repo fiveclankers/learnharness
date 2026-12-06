@@ -37,9 +37,22 @@ export function subscriptionRequestOrigin(request: Request): string | undefined 
 	} catch { return; }
 }
 
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Opt-in LAN hostnames (`LH_ALLOW_LAN=1`): mDNS `.local` and Tailscale
+ * MagicDNS `.ts.net` with valid non-empty DNS labels only. */
+function isLanHostname(hostname: string): boolean {
+	if (hostname.length === 0 || hostname.length > 253) return false;
+	const labels = hostname.split(".");
+	if (!labels.every((label) => DNS_LABEL_RE.test(label))) return false;
+	if (labels.length >= 2 && labels[labels.length - 1] === "local") return true;
+	return labels.length >= 3 && labels[labels.length - 2] === "ts" && labels[labels.length - 1] === "net";
+}
+
 /** DNS rebinding needs an attacker-owned DNS name, so localhost names and IP
- * literals are always safe. Any other name must be listed in LH_ALLOWED_HOSTS
- * (comma-separated, case-insensitive, port ignored). */
+ * literals are always safe. When LH_ALLOW_LAN=1, valid .local (mDNS) and
+ * .ts.net (Tailscale MagicDNS) hostnames are also allowed. Any other name must
+ * be listed in LH_ALLOWED_HOSTS (comma-separated, case-insensitive, port ignored). */
 export function browserHostAllowed(host: string | null, env: Record<string, string | undefined> = process.env): boolean {
 	if (!host) return false;
 	let hostname: string;
@@ -50,6 +63,7 @@ export function browserHostAllowed(host: string | null, env: Record<string, stri
 	}
 	if (hostname === "localhost" || hostname.endsWith(".localhost")) return true;
 	if (isIP(hostname.replace(/^\[|\]$/g, "")) !== 0) return true;
+	if (env.LH_ALLOW_LAN === "1" && isLanHostname(hostname)) return true;
 	const allowed = (env.LH_ALLOWED_HOSTS ?? "").split(",").map((name) => name.trim().toLowerCase()).filter(Boolean);
 	return allowed.includes(hostname);
 }

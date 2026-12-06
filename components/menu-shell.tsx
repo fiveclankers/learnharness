@@ -62,6 +62,7 @@ export interface MenuPlacement {
 	side: MenuSide;
 	style: Record<string, string | number>;
 	maxHeight: number;
+	maxWidth: number;
 }
 
 /** Pure: the placement decision — anchored rect + viewport + the menu's
@@ -76,6 +77,7 @@ export function computeMenuPlacement(
 	contentHeight: number,
 	preferredSide: MenuSide,
 	align: MenuAlign,
+	menuWidth?: number,
 ): MenuPlacement {
 	const availDown = viewport.height - EDGE - (rect.bottom + GAP);
 	const availUp = rect.top - GAP - EDGE;
@@ -91,11 +93,21 @@ export function computeMenuPlacement(
 	}
 	const avail = side === "down" ? availDown : availUp;
 	const maxHeight = Math.max(MIN_USABLE, Math.min(CAP_VH * viewport.height, avail));
-	const horizontal: Record<string, number> =
-		align === "right" ? { right: viewport.width - rect.right } : { left: rect.left };
+	const maxWidth = Math.max(MIN_USABLE, viewport.width - 2 * EDGE);
+	let horizontal: Record<string, number>;
+	if (menuWidth !== undefined && menuWidth > 0) {
+		const clampedW = Math.min(menuWidth, maxWidth);
+		horizontal =
+			align === "right"
+				? { right: Math.max(EDGE, Math.min(viewport.width - rect.right, viewport.width - EDGE - clampedW)) }
+				: { left: Math.max(EDGE, Math.min(rect.left, viewport.width - EDGE - clampedW)) };
+	} else {
+		horizontal =
+			align === "right" ? { right: viewport.width - rect.right } : { left: rect.left };
+	}
 	const vertical: Record<string, number> =
 		side === "down" ? { top: rect.bottom + GAP } : { bottom: viewport.height - rect.top + GAP };
-	return { side, style: { ...horizontal, ...vertical }, maxHeight };
+	return { side, style: { ...horizontal, ...vertical }, maxHeight, maxWidth };
 }
 
 type AnchorRect = { top: number; bottom: number; left: number; right: number };
@@ -235,6 +247,7 @@ export function MenuShell({
 				menuRef.current.scrollHeight,
 				preferredSide,
 				align,
+				menuRef.current.offsetWidth,
 			);
 			setPlaced(p);
 		};
@@ -262,7 +275,7 @@ export function MenuShell({
 				ref={menuRef}
 				data-testid={testid}
 				data-lh-menu=""
-				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}
+				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden", maxWidth: "calc(100vw - 1rem)" }}
 				className={menuClass}
 			>
 				{children}
@@ -277,7 +290,7 @@ export function MenuShell({
 			data-lh-menu=""
 			tabIndex={-1}
 			onKeyDown={onBodyKeyDown}
-			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, overflowY: "auto" }}
+			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, maxWidth: placed.maxWidth, overflowY: "auto" }}
 			// The body is the arrow machine's focus home (input-less menus
 			// land focus here on open) — the focus STAYS, but the browser's
 			// default blue ring around it must not draw (owner, polish
