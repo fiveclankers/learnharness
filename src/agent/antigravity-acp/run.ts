@@ -148,6 +148,10 @@ export class StepWriter {
 		this.out.push({ type: "toolcall_end", contentIndex: index, toolCall: block, partial: this.partial });
 	}
 
+	get leakedToolNames(): readonly string[] {
+		return this.textFilter.leakedToolNames;
+	}
+
 	get toolCallIds(): string[] {
 		return this.partial.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : []));
 	}
@@ -283,27 +287,66 @@ export function conversationKeys(messages: readonly Message[]): string[] {
 }
 
 const GRADED_QUESTION_TOOL_PRIORITY = ["quiz", "probe", "explain", "recall", "problem"] as const;
+const LEAKED_QUESTION_TOOL_PRIORITY = [...GRADED_QUESTION_TOOL_PRIORITY, "ask_user_question"] as const;
 
 const DROPPED_TOOL_EXCLUSION_RE =
-	/\b(?:does this sequence work for you|how do you want to handle|would you like anything added|baseline assessment is recorded|teaching phase takes over|take a look at the plan map)\b/i;
+	/\b(?:does this sequence work for you|how do you want to handle|would you like anything added|baseline assessment is recorded|assessment(?: is)? recorded|teaching phase takes over|handing (?:off|over) to (?:the )?teacher|teacher (?:takes|will take) over|take a look at the plan map|we['’]ve (?:finished|completed|covered) (?:the whole |all )?plan|session (?:is )?complete|wrap up here|want to switch to practice|while (?:that|the) (?:diagram|simulator|simulation|figure|visual|demo|animation) (?:builds|generates|loads|renders|runs|is building)|once (?:that|the) (?:diagram|simulator|simulation|figure|visual|demo|animation) (?:arrives|loads|finishes|renders|is ready)|wait(?:ing)? for (?:the |that )?(?:visual|demo|diagram|simulator|simulation|figure|animation))\b/i;
 
 const DROPPED_TOOL_THINKING_RE =
-	/\bdistractor|\banswer\s+options?\b|\bcorrectAnswer\b|\bmcp_learnharness_(?:quiz|probe|explain|recall|problem)\b|[`'"]?\b(?:quiz|probe|explain|recall|problem)\b[`'"]?\s+tool\b|\b(?:structuring|formulating|drafting|revising|posing|deploying|constructing|building)\s+(?:the\s+|a\s+|an\s+)?(?:initial\s+|targeted\s+|comparative\s+)?(?:assessment|verification|quiz|probe|question|check|prediction|predictive\s+prompt|multiple[- ]choice|choices|substituent\s+choices)\b|\bevaluation\s+trigger\b/i;
+	/\bdistractor|\banswer\s+options?\b|\bcorrectAnswer\b|\bmcp_learnharness_(?:quiz|probe|explain|recall|problem)\b|[`'"]?\b(?:quiz|probe|explain|recall|problem)\b[`'"]?\s+tool\b|\b(?:formulating|structuring|drafting|revising|posing|deploying|constructing|building|designing|preparing|crafting|closing\s+.{0,60}\s+with)\s+(?:the\s+|a\s+|an\s+)?(?:[\w-]+\s+){0,3}(?:assessment|verification|quiz|probe|question|check|test|prediction|predictive\s+prompt|multiple[- ]choice|choices|problem)\b|\bevaluation\s+trigger\b/i;
 
 const DROPPED_TOOL_TEXT_RE =
-	/\bhere is the .{0,60}(?:question|check|prediction|problem)\b|\b(?:sending|attaching|calling|re-sending|re-posting)\s+(?:the\s+)?(?:quiz|probe|problem|tool|question)\b|[`'"]?\b(?:quiz|probe|explain|recall|problem)\b[`'"]?\s+tool(?:\s+call)?\b|\bquiz tool is attached\b|\bprobing entry\b|\bmake your call on (?:this|the) (?:prediction|question|check)\b|\btry this (?:prediction|check|question)\b|\blet['’]s (?:check|verify|test) (?:this|that|your|the) .{0,80}(?:foundation|model|pathway|series|comparison|check|intuition|rule)\b|\blet['’]s see how you handle\b/i;
+	/\bhere is the .{0,60}(?:question|check|prediction|problem)\b|\b(?:sending|attaching|calling|re-sending|re-posting)\s+(?:the\s+)?(?:quiz|probe|problem|tool|question)\b|[`'"]?\b(?:quiz|probe|explain|recall|problem)\b[`'"]?\s+tool(?:\s+call)?\b|\bquiz tool is attached\b|\bprobing entry\b|\bmake your call on (?:this|the) (?:prediction|question|check)\b|\btry this (?:prediction|check|question)\b|\b(?:one\s+|a\s+)?quick\s+(?:check|concept\s+check|test|question)\s+(?:to\s+lock\s+in|before|on|for|now)\b|\bbefore\s+we\s+(?:move\s+on|go\s+further|continue|proceed)\b.{0,60}\b(?:check|test|question|lock\s+(?:this|that|it)?\s*in|quiz|probe|verify|try)\b|(?:^|[.!?\n]\s*)your\s+turn\b|\bcan\s+you\s+(?:predict|tell|identify|rank|compare|explain|spot|pick|determine|figure\s+out|work\s+out)\b|\blet['’]s\s+(?:check|verify|test)\s+(?:(?:this|that|your|the)\s+(?:.{0,80}\b(?:foundation|model|pathway|series|comparison|check|intuition|rule|understanding|idea|concept|mechanism|reaction|trend|case|prediction)\b|with\s+(?:a|one)\b)|(?:if|whether)\s+you\b)|\blet['’]s see how you handle\b/i;
+
+function hasTrailingProseQuestion(text: string): boolean {
+	const paragraphs = text
+		.trim()
+		.split(/\n\s*\n/)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const last = paragraphs.at(-1);
+	if (!last) return false;
+	const stripped = last.replace(/[*_`"'”’)\]]+\s*$/, "");
+	if (!/\?\s*$/.test(stripped)) return false;
+	const sentence = stripped.split(/(?<=[.!?\n])\s+/).at(-1)?.trim() ?? stripped;
+	const words = sentence
+		.replace(/[^a-z0-9\s'-]/gi, " ")
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+	return words.length >= 3 || sentence.length >= 15;
+}
 
 export function detectDroppedQuestionTool(
 	text: string,
 	thinking: string,
 	tools: readonly { name: string }[],
+	leakedToolNames: readonly string[] = [],
 ): string | null {
 	const available = new Set(tools.map((t) => t.name));
+	const leaked = new Set(leakedToolNames);
+	for (const name of LEAKED_QUESTION_TOOL_PRIORITY) {
+		if (available.has(name) && leaked.has(name)) {
+			return name;
+		}
+	}
 	const candidates = GRADED_QUESTION_TOOL_PRIORITY.filter((name) => available.has(name));
 	if (candidates.length === 0) return null;
 	if (DROPPED_TOOL_EXCLUSION_RE.test(text)) return null;
-	if (!DROPPED_TOOL_THINKING_RE.test(thinking) && !DROPPED_TOOL_TEXT_RE.test(text)) return null;
 	const combined = `${thinking}\n${text}`;
+	const isProberMode = available.has("probe") && available.has("probe_done") && !available.has("quiz");
+	if (isProberMode && text.trim().length > 0) {
+		if (
+			available.has("recall") &&
+			/\bmcp_learnharness_recall\b|[`'"]?\brecall\b[`'"]?\s+tool\b|\brecall\s+(?:prompt|question|check)\b/i.test(combined)
+		) {
+			return "recall";
+		}
+		return "probe";
+	}
+	if (!DROPPED_TOOL_THINKING_RE.test(thinking) && !DROPPED_TOOL_TEXT_RE.test(text) && !hasTrailingProseQuestion(text)) {
+		return null;
+	}
 	for (const name of candidates) {
 		if (new RegExp(`\\bmcp_learnharness_${name}\\b|[\`'"]?\\b${name}\\b[\`'"]?\\s+tool\\b`, "i").test(combined)) {
 			return name;
@@ -355,6 +398,8 @@ export class AntigravityRun {
 	private turnText = "";
 	private turnThinking = "";
 	private droppedToolRetries = 0;
+	private leakedToolOffset = 0;
+	private probeConcluded = false;
 	private surfaceTimer?: ReturnType<typeof setTimeout>;
 	private idleTimer?: ReturnType<typeof setTimeout>;
 	private terminalStopReason: "stop" | "length" | "aborted" | "error" | null = null;
@@ -435,6 +480,8 @@ export class AntigravityRun {
 		this.turnText = "";
 		this.turnThinking = "";
 		this.droppedToolRetries = 0;
+		this.leakedToolOffset = 0;
+		this.probeConcluded = messages.some((m) => m.role === "toolResult" && m.toolName === "probe_done" && !m.isError);
 		this.parkOffer = onParkOffer;
 		if (this.pendingContext) {
 			writer.contextUsage(this.pendingContext);
@@ -534,8 +581,10 @@ export class AntigravityRun {
 				this.writer.toolCallIds.length === 0 &&
 				this.droppedToolRetries < 2
 			) {
+				const attemptLeaked = this.writer.leakedToolNames.slice(this.leakedToolOffset);
 				if (this.turnText.trim() === "") {
 					this.droppedToolRetries += 1;
+					this.leakedToolOffset = this.writer.leakedToolNames.length;
 					this.terminalStopReason = null;
 					this.turnText = "";
 					this.turnThinking = "";
@@ -547,16 +596,22 @@ export class AntigravityRun {
 					]);
 					return;
 				}
-				const droppedTool = detectDroppedQuestionTool(this.turnText, this.turnThinking, this.tools);
+				const droppedTool = !this.probeConcluded
+					? detectDroppedQuestionTool(this.turnText, this.turnThinking, this.tools, attemptLeaked)
+					: null;
 				if (droppedTool) {
+					const leakedMatch = attemptLeaked.includes(droppedTool);
 					this.droppedToolRetries += 1;
+					this.leakedToolOffset = this.writer.leakedToolNames.length;
 					this.terminalStopReason = null;
 					this.turnText = "";
 					this.turnThinking = "";
 					this.session.start([
 						{
 							type: "text",
-							text: `Your previous response prepared or announced a question for the learner, but ended without emitting any tool call — so no question card appeared in the UI. Do NOT repeat your explanation or add filler prose. Emit ONLY the native mcp_learnharness_${droppedTool} tool call now.`,
+							text: leakedMatch
+								? `Your previous response printed a pseudo-tool-call tag instead of invoking a real tool, so it was stripped and no card appeared in the UI. Never print [tool call: ...] or <tool_call> text. Emit ONLY the native mcp_learnharness_${droppedTool} tool call now.`
+								: `Your previous response prepared or announced a question for the learner, but ended without emitting any tool call — so no question card appeared in the UI. Do NOT repeat your explanation or add filler prose. Emit ONLY the native mcp_learnharness_${droppedTool} tool call now.`,
 						},
 					]);
 					return;
@@ -863,6 +918,7 @@ export class AntigravityRun {
 			this.turnText = "";
 			this.turnThinking = "";
 			this.droppedToolRetries = 0;
+			this.leakedToolOffset = 0;
 			this.parkOffer = undefined;
 			this.state = "idle";
 			this.lastUsed = Date.now();

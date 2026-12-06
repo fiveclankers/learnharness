@@ -71,6 +71,12 @@ export {
 	type AntigravityQuotaService,
 	type AntigravityQuotaServiceDeps,
 } from "./antigravity-quota.ts";
+export {
+	getCodexQuota,
+	createCodexQuotaService,
+	type CodexQuotaService,
+	type CodexQuotaServiceDeps,
+} from "./codex-quota.ts";
 // The custom endpoint module (registers into piModels() + probes for models).
 // No import side effects; the boot sync lives in stores.ts.
 export * from "./custom-provider.ts";

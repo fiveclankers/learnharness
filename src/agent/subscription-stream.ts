@@ -5,6 +5,7 @@ import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionScope } from "../core/cont
 import { nativeSubscriptionId, nativeSubscriptionBackgroundAllowed, subscriptionScope, subscriptionScopeCurrent, subscriptionAdmissionScope, subscriptionLease, subscriptionAbortController, subscriptionDenial } from "./subscription-bridge.ts";
 import { markUnadmittedUsage, type SubscriptionDispatchLifecycle } from "./subscription-request-cycle.ts";
 import { capturePreparedBackgroundPayload } from "./background-capture.ts";
+import { recordCodexRateLimitHeaders } from "./codex-rate-limit.ts";
 
 export function nativeSubscriptionError(provider: string, message: string): string {
 	const label = NATIVE_SUBSCRIPTIONS.find((p) => p.logicalId === provider)?.label ?? "Subscription";
@@ -23,6 +24,28 @@ export function subscriptionHistory(context: TranscriptContext, logical: Model<A
 function empty(model: Model<Api>): AssistantMessage {
 	return { role: "assistant", api: model.api, provider: model.provider, model: model.id, content: [], stopReason: "error", timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 }
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+/** Lift pi-ai@1.7.0's hardcoded `text: { verbosity: "low" }` on openai-codex-responses
+ *  to `"medium"` before caller `onPayload` runs, without mutating `raw` in place. */
+export function withCodexDefaultVerbosity(raw: unknown, model: Pick<Model<Api>, "provider" | "api">): unknown {
+	if (
+		model.provider !== "openai-codex" &&
+		model.provider !== "openai-codex-subscription" &&
+		model.api !== "openai-codex-responses"
+	) {
+		return raw;
+	}
+	if (!isPlainObject(raw)) return raw;
+	const text = raw.text;
+	if (!isPlainObject(text) || text.verbosity !== "low") return raw;
+	return { ...raw, text: { ...text, verbosity: "medium" } };
+}
+
 /** Direct native provider dispatch bypasses Models' ambient credential resolution entirely. */
 export function nativeSubscriptionStream(provider: Provider, background: () => boolean, lifecycle?: SubscriptionDispatchLifecycle): StreamFunction<Api, SimpleStreamOptions> {
 	return (logicalModel, context, options) => {
@@ -57,15 +80,25 @@ export function nativeSubscriptionStream(provider: Provider, background: () => b
 					// Force SSE for openai-codex so pi-ai@1.7.0's WebSocket "auto" mode does not bypass options.fetch (admission/usage/side-chat/extraction/compaction/steers).
 					...(nativeId === "openai-codex" || nativeModel.api === "openai-codex-responses" ? { transport: "sse" as const } : {}),
 					apiKey: auth.apiKey, headers: { ...options?.headers, ...auth.headers }, signal, maxRetries: 0,
-					fetch: (input, init) => {
+					fetch: async (input, init) => {
 						check(); if (committed) throw new Error("Subscription requests do not retry after dispatch");
-						lifecycle?.beforeDispatch(subscriptionAdmissionScope(scope!)); committed = true; return fetch(input, init);
+						lifecycle?.beforeDispatch(subscriptionAdmissionScope(scope!)); committed = true;
+						const response = await fetch(input, init);
+						if (nativeId === "openai-codex") {
+							try {
+								recordCodexRateLimitHeaders(scope!.connectionId, response.headers);
+							} catch {
+								// Passive rate-limit capture must never break streaming.
+							}
+						}
+						return response;
 					},
 					onPayload: async (raw, model) => {
-						const replacement = await options?.onPayload?.(raw, model); check();
+						const prepared = withCodexDefaultVerbosity(raw, model);
+						const replacement = await options?.onPayload?.(prepared, model); check();
 						if (replacement === undefined) {
-							capturePreparedBackgroundPayload(raw, logicalModel);
-							return raw;
+							capturePreparedBackgroundPayload(prepared, logicalModel);
+							return prepared;
 						}
 						if (!replacement || typeof replacement !== "object" || Array.isArray(replacement)) throw new Error("Invalid model payload override");
 						const payload = { ...replacement, model: (raw as { model: string }).model };

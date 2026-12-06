@@ -77,6 +77,17 @@ export {
 	type AntigravityQuotaWindow,
 	type AntigravityQuotaResponse,
 } from "./contracts/antigravity.ts";
+export {
+	isCodexQuotaResponse,
+	extractChatGptAccountId,
+	parseCodexRateLimitHeaders,
+	parseCodexWhamUsage,
+	type CodexQuotaSource,
+	type CodexQuotaWindow,
+	type CodexQuotaResponse,
+	type ParsedCodexRateLimitHeaders,
+	type ParsedCodexWhamUsage,
+} from "./contracts/codex-quota.ts";
 export * from "./fuzzy.ts";
 // settings.ts + settings-resolution.ts (settings-storage wave, 2026-09-19):
 // the user-settings record's shape/sanitizer (pure) and its fully-resolved

@@ -222,3 +222,128 @@ export function summarizeAcpSessionUsage(turns: readonly TurnUsage[]): AcpSessio
 		reportedCosts,
 	};
 }
+
+export const CODEX_PROVIDER = "openai-codex-subscription";
+
+export interface ProviderTurnSummary {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
+	reasoningTokens: number;
+	totalTokens: number;
+	hasMeasuredUsage: boolean;
+}
+
+export interface CodexSessionUsageSummary {
+	turnCount: number;
+	measuredTurnCount: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
+	reasoningTokens: number;
+	totalTokens: number;
+	cacheHitRate: number | null;
+}
+
+export function isCodexTurn(turn: Pick<TurnUsage, "model">): boolean {
+	return turn.model.startsWith(`${CODEX_PROVIDER}:`);
+}
+
+function hasMeasuredStepCounts(step: CallUsage): boolean {
+	return [
+		step.inputTokens,
+		step.outputTokens,
+		step.cacheReadTokens,
+		step.cacheWriteTokens,
+		step.reasoningTokens,
+	].some((value) => typeof value === "number" && Number.isFinite(value) && value >= 0);
+}
+
+function hasFinitePromptCounts(step: CallUsage): boolean {
+	const input = step.inputTokens;
+	const read = step.cacheReadTokens ?? 0;
+	const write = step.cacheWriteTokens ?? 0;
+	return input !== undefined && [input, read, write].every((v) => Number.isFinite(v) && v >= 0);
+}
+
+/** Summarizes token counts for a single turn (reasoning is a subset of outputTokens). */
+export function codexTurnSummary(turn: TurnUsage): ProviderTurnSummary {
+	let inputTokens = 0;
+	let outputTokens = 0;
+	let cacheReadTokens = 0;
+	let cacheWriteTokens = 0;
+	let reasoningTokens = 0;
+
+	const hasMeasuredUsage = turn.steps.length > 0 && turn.steps.some(hasMeasuredStepCounts);
+	if (hasMeasuredUsage) {
+		for (const step of turn.steps) {
+			inputTokens += positiveTokenCount(step.inputTokens);
+			outputTokens += positiveTokenCount(step.outputTokens);
+			cacheReadTokens += positiveTokenCount(step.cacheReadTokens);
+			cacheWriteTokens += positiveTokenCount(step.cacheWriteTokens);
+			reasoningTokens += positiveTokenCount(step.reasoningTokens);
+		}
+	}
+
+	return {
+		inputTokens,
+		outputTokens,
+		cacheReadTokens,
+		cacheWriteTokens,
+		reasoningTokens,
+		totalTokens: inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
+		hasMeasuredUsage,
+	};
+}
+
+/** Aggregates token totals and weighted cache hit rate strictly for OpenAI Codex turns. */
+export function summarizeCodexSessionUsage(turns: readonly TurnUsage[]): CodexSessionUsageSummary {
+	let turnCount = 0;
+	let measuredTurnCount = 0;
+	let inputTokens = 0;
+	let outputTokens = 0;
+	let cacheReadTokens = 0;
+	let cacheWriteTokens = 0;
+	let reasoningTokens = 0;
+	let allStepsFinite = true;
+
+	for (const turn of turns) {
+		if (!isCodexTurn(turn)) continue;
+		turnCount++;
+
+		const summary = codexTurnSummary(turn);
+		if (!summary.hasMeasuredUsage) continue;
+		measuredTurnCount++;
+
+		inputTokens += summary.inputTokens;
+		outputTokens += summary.outputTokens;
+		cacheReadTokens += summary.cacheReadTokens;
+		cacheWriteTokens += summary.cacheWriteTokens;
+		reasoningTokens += summary.reasoningTokens;
+
+		if (allStepsFinite && !turn.steps.every(hasFinitePromptCounts)) {
+			allStepsFinite = false;
+		}
+	}
+
+	const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
+	const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens;
+	const cacheHitRate =
+		measuredTurnCount > 0 && allStepsFinite && promptTokens > 0 && Number.isFinite(promptTokens)
+			? cacheReadTokens / promptTokens
+			: null;
+
+	return {
+		turnCount,
+		measuredTurnCount,
+		inputTokens,
+		outputTokens,
+		cacheReadTokens,
+		cacheWriteTokens,
+		reasoningTokens,
+		totalTokens,
+		cacheHitRate,
+	};
+}

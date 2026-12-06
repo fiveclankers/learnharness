@@ -4,7 +4,7 @@ import { normalizeContext, type Api, type AssistantMessage, type Model } from "@
 import { piModels, piEngineForSpec } from "../src/agent/models.ts";
 import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionSnapshot } from "../src/core/contracts/subscriptions.ts";
 import { refreshSubscriptionModels, nativeSubscriptionModels, subscriptionAbortController, subscriptionRequest } from "../src/agent/subscription-bridge.ts";
-import { nativeSubscriptionStream, subscriptionHistory } from "../src/agent/subscription-stream.ts";
+import { nativeSubscriptionStream, subscriptionHistory, withCodexDefaultVerbosity } from "../src/agent/subscription-stream.ts";
 import { runSubagent } from "../src/agent/subagents/pi-run.ts";
 import * as fs from "node:fs";
 import os from "node:os";
@@ -163,4 +163,73 @@ test("framework IPC alone cannot request subscription credentials or retain a us
 	const previous = sends; delete process.env.LH_DESKTOP_SERVER;
 	await assert.rejects(subscriptionRequest("snapshot"), /desktop app/); assert.equal(sends, previous); assert.deepEqual(nativeSubscriptionModels(), []);
 	process.env.LH_DESKTOP_SERVER = "1";
+});
+
+test("withCodexDefaultVerbosity lifts low verbosity to medium for codex without mutating raw or touching other models", () => {
+	const raw = { model: "gpt-6.2-sol", text: { verbosity: "low" }, input: [{ role: "developer", content: "hi" }], prompt_cache_key: "k1" };
+	const codexModel = { provider: "openai-codex", api: "openai-codex-responses" as const };
+	const lifted = withCodexDefaultVerbosity(raw, codexModel) as typeof raw;
+	assert.notEqual(lifted, raw);
+	assert.equal(lifted.text.verbosity, "medium");
+	assert.equal(raw.text.verbosity, "low");
+	assert.equal(lifted.prompt_cache_key, "k1");
+
+	const alreadyHigh = { model: "gpt-6.2-sol", text: { verbosity: "high" } };
+	assert.equal(withCodexDefaultVerbosity(alreadyHigh, codexModel), alreadyHigh);
+
+	const otherModel = { provider: "xai", api: "openai-completions" as const };
+	assert.equal(withCodexDefaultVerbosity(raw, otherModel), raw);
+});
+
+test("nativeSubscriptionStream lifts openai-codex-responses text.verbosity low->medium while preserving caller onPayload overrides", async () => {
+	const codex = piModels().getModels("openai-codex")[0]!;
+	const logical: Model<Api> = { ...codex, provider: "openai-codex-subscription" };
+	const decodeBody = async (input: RequestInfo | URL, init?: RequestInit) => {
+		const request = new Request(input, init);
+		const text = request.headers.get("content-encoding") === "zstd"
+			? zlib.zstdDecompressSync(Buffer.from(await request.arrayBuffer())).toString("utf8")
+			: await request.text();
+		return JSON.parse(text) as { text?: { verbosity?: string }; prompt_cache_key?: string; input?: unknown[] };
+	};
+
+	let defaultBody: { text?: { verbosity?: string }; prompt_cache_key?: string; input?: unknown[] } | undefined;
+	const stream = nativeSubscriptionStream(piModels().getProvider("openai-codex")!, () => false);
+	await stream(logical, context, {
+		sessionId: "sess-codex-verbosity",
+		fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+			defaultBody = await decodeBody(input, init);
+			return new Response('{"error":{"message":"fixture-verbosity"}}', { status: 401, headers: { "content-type": "application/json" } });
+		},
+	}).result();
+	assert.equal(defaultBody?.text?.verbosity, "medium");
+	assert.equal(defaultBody?.prompt_cache_key, "sess-codex-verbosity");
+	assert.ok(Array.isArray(defaultBody?.input) && defaultBody.input.length > 0);
+
+	let seenByCaller: string | undefined;
+	let overriddenBody: { text?: { verbosity?: string } } | undefined;
+	await stream(logical, context, {
+		onPayload: (raw) => {
+			const payload = raw as { text?: { verbosity?: string } };
+			seenByCaller = payload.text?.verbosity;
+			return { ...payload, text: { ...payload.text, verbosity: "low" } };
+		},
+		fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+			overriddenBody = await decodeBody(input, init);
+			return new Response('{"error":{"message":"fixture-verbosity-override"}}', { status: 401, headers: { "content-type": "application/json" } });
+		},
+	}).result();
+	assert.equal(seenByCaller, "medium");
+	assert.equal(overriddenBody?.text?.verbosity, "low");
+
+	const xai = piModels().getModels("xai")[0]!;
+	const xaiLogical: Model<Api> = { ...xai, provider: "xai-subscription" };
+	let xaiBody: { text?: { verbosity?: string } } | undefined;
+	const xaiStream = nativeSubscriptionStream(piModels().getProvider("xai")!, () => false);
+	await xaiStream(xaiLogical, context, {
+		fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+			xaiBody = await decodeBody(input, init);
+			return new Response('{"error":{"message":"fixture-xai"}}', { status: 401, headers: { "content-type": "application/json" } });
+		},
+	}).result();
+	assert.equal(xaiBody?.text, undefined);
 });

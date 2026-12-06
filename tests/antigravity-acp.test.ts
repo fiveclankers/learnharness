@@ -55,7 +55,7 @@ import {
 	stripLeakedToolCallLines,
 	type AntigravityRun,
 } from "../src/agent/antigravity-acp/run.ts";
-import { renderTranscript } from "../src/agent/antigravity-acp/transcript.ts";
+import { LeakedToolCallFilter, renderTranscript } from "../src/agent/antigravity-acp/transcript.ts";
 import { streamSideAnswer } from "../src/agent/side-chat.ts";
 import { createWorkerRequestScope, workerRequestStream } from "../src/agent/worker-request-admission.ts";
 import {
@@ -578,11 +578,14 @@ test("buildAntigravitySystemPrompt builds runtime identity, tool mappings, allow
 		assert.equal(blockedMatch[1]!.includes(blocked), true, `${blocked} must remain in blocked list`);
 	}
 	assert.match(promptWithTools, /Built-in Antigravity `search_web` IS permitted/);
+	assert.match(promptWithTools, /IAT\/NEST\/CUET/);
 	assert.match(promptWithTools, /NEVER call built-in ask_question — use LearnHarness's MCP tool mcp_learnharness_ask_user_question instead/);
 	assert.match(promptWithTools, /- `quiz` -> `mcp_learnharness_quiz`/);
 	assert.match(promptWithTools, /- `lookup` -> `mcp_learnharness_lookup`/);
 	assert.match(promptWithTools, /Invoke tools ONLY via native structured tool calls\. NEVER output `<tool_call>` XML tags/);
 	assert.match(promptWithTools, /`\[tool call: \.\.\.\]` \/ `\[tool call \.\.\.\]` placeholders/);
+	assert.match(promptWithTools, /NEVER stop at a transition sentence/);
+	assert.match(promptWithTools, /`mcp_learnharness_quiz`, `mcp_learnharness_probe`/);
 	assert.equal(promptWithTools.includes("first-class LearnHarness visual"), false);
 	assert.match(promptWithTools, /<\/learnharness_runtime>\n\n---\n\nTeach calculus step-by-step\./);
 
@@ -1473,6 +1476,72 @@ test("detectDroppedQuestionTool and dropped-question / blank-turn recovery handl
 	assert.equal(detectDroppedQuestionTool("Here is the actual check now, holding steric crowding completely constant...", "", [{ name: "quiz" }]), "quiz");
 	assert.equal(detectDroppedQuestionTool("", "omitted the evaluation trigger... Revising substituent choices...", [{ name: "quiz" }]), "quiz");
 
+	// Exact post-d694ece0 Aldehydes turn [64] from chat_mx54yht6_8b973735.json
+	const turn64Text =
+		"So semicarbazide reacts at the unhindered terminal NH2.\n\nOne quick check to lock in this whole section, and then we move straight to Clemmensen & Wolff–Kishner reductions";
+	const turn64Thinking =
+		"Closing the addition-elimination sequence with a semicarbazide trap test... Formulating the final concept check around this lone-pair availability constraint...";
+	assert.equal(detectDroppedQuestionTool(turn64Text, turn64Thinking, quizAndProbeTools), "quiz");
+	assert.equal(detectDroppedQuestionTool(turn64Text, "", [{ name: "quiz" }]), "quiz");
+	assert.equal(detectDroppedQuestionTool("", turn64Thinking, [{ name: "quiz" }]), "quiz");
+
+	// Broadened prose patterns & trailing question detection vs legitimate conversational/visual-wait exclusions
+	assert.equal(detectDroppedQuestionTool("Your turn: predict which carbonyl reacts faster.", "", [{ name: "quiz" }]), "quiz");
+	assert.equal(detectDroppedQuestionTool("Before we move on, let's test this rule on ketones.", "", [{ name: "quiz" }]), "quiz");
+	assert.equal(detectDroppedQuestionTool("Can you rank these three aldehydes by hydration equilibrium?", "", [{ name: "quiz" }]), "quiz");
+	assert.equal(
+		detectDroppedQuestionTool("Hydration depends on both electrophilicity and sterics.\n\nWhich substrate has the larger K_hyd?", "", [{ name: "quiz" }]),
+		"quiz",
+	);
+	assert.equal(detectDroppedQuestionTool("Ready?", "", [{ name: "quiz" }]), null);
+
+	// Legitimate async visual/demo wait turns (like [52]) must return null
+	assert.equal(
+		detectDroppedQuestionTool("Let's hold for a moment while that simulator builds so we can inspect the curve together.", "", [{ name: "quiz" }]),
+		null,
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Once the diagram arrives, we'll trace the mechanism — ready to inspect it?", "", [{ name: "quiz" }]),
+		null,
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Please wait for the visual to finish rendering.", "", [{ name: "quiz" }]),
+		null,
+	);
+
+	// Prober mode (probe + probe_done, no quiz): prose with 0 tool calls triggers probe/recall; handoff returns null
+	const proberTools = [{ name: "probe" }, { name: "recall" }, { name: "probe_done" }];
+	assert.equal(
+		detectDroppedQuestionTool("Let's look at carbonyl reactivity together.", "", proberTools),
+		"probe",
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Quick recall check before we continue.", "Using recall tool for memory check.", proberTools),
+		"recall",
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Your baseline assessment is recorded; teaching phase takes over from here.", "", proberTools),
+		null,
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Does this sequence work for you?", "", proberTools),
+		null,
+	);
+
+	// Leaked tool names take precedence over regexes (even for ask_user_question fallback)
+	assert.equal(
+		detectDroppedQuestionTool("Done with that part.", "", [{ name: "quiz" }, { name: "explain" }], ["explain"]),
+		"explain",
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Which path should we take?", "", [{ name: "ask_user_question" }], ["ask_user_question"]),
+		"ask_user_question",
+	);
+	assert.equal(
+		detectDroppedQuestionTool("Which path should we take?", "", [{ name: "ask_user_question" }], []),
+		null,
+	);
+
 	// 2-retry cap on dropped-question recovery
 	{
 		const starts: string[] = [];
@@ -1580,6 +1649,83 @@ test("detectDroppedQuestionTool and dropped-question / blank-turn recovery handl
 		);
 		run.close();
 	}
+
+	// Leaked tool call stripped by LeakedToolCallFilter triggers recovery via StepWriter.leakedToolNames even when filtered prose has no signal
+	{
+		const starts: string[] = [];
+		const run = createRun({
+			key: "leaked-tool-recovery",
+			signature: "sig-leaked",
+			tools: [
+				{ name: "quiz", description: "Quiz", inputSchema: { type: "object", properties: {} } },
+				{ name: "explain", description: "Explain", inputSchema: { type: "object", properties: {} } },
+			],
+			idleMs: RUN_IDLE_TIMEOUT_MS,
+		});
+		run.session = {
+			start: (blocks) => {
+				starts.push(blocks.map((b) => (b.type === "text" ? b.text : "")).join(""));
+			},
+			dispose: () => {},
+		};
+		const writer = new StepWriter(makeDummyModel());
+		run.attach(writer, [{ role: "user", content: "Continue", timestamp: 1 }], false);
+		run.text("Here is the summary.\n\n[tool call: mcp_learnharness_explain]\n");
+		assert.deepEqual(writer.leakedToolNames, ["explain"]);
+		run.endTurn("stop");
+		assert.equal(starts.length, 1, "stripped leaked tool call must still trigger retry");
+		assert.match(starts[0]!, /mcp_learnharness_explain/);
+		assert.match(starts[0]!, /Never print \[tool call: \.\.\.\] or <tool_call> text/);
+		assert.equal(writer.ended, false);
+
+		// Retry 2: leaked quiz on second attempt uses attempt-2 leaked name (quiz, not explain)
+		run.text("Next step.\n\n[tool call: mcp_learnharness_quiz]");
+		run.endTurn("stop");
+		assert.equal(starts.length, 2);
+		assert.match(starts[1]!, /mcp_learnharness_quiz/);
+		run.close();
+	}
+
+	// Post-probe_done closing turn in AntigravityRun must NOT falsely trigger prober retry
+	{
+		const starts: string[] = [];
+		const run = createRun({
+			key: "prober-concluded-closing",
+			signature: "sig-prober-done",
+			tools: [
+				{ name: "probe", description: "Probe", inputSchema: { type: "object", properties: {} } },
+				{ name: "probe_done", description: "Probe Done", inputSchema: { type: "object", properties: {} } },
+			],
+			idleMs: RUN_IDLE_TIMEOUT_MS,
+		});
+		run.session = {
+			start: (blocks) => {
+				starts.push(blocks.map((b) => (b.type === "text" ? b.text : "")).join(""));
+			},
+			dispose: () => {},
+		};
+		const writer = new StepWriter(makeDummyModel());
+		run.attach(
+			writer,
+			[
+				{ role: "user", content: "I get nucleophilic attack now.", timestamp: 1 },
+				{
+					role: "toolResult",
+					toolCallId: "tc-pd",
+					toolName: "probe_done",
+					content: [{ type: "text", text: "Assessment recorded" }],
+					isError: false,
+					timestamp: 2,
+				},
+			],
+			false,
+		);
+		run.text("Great, we're ready to begin the lesson.");
+		run.endTurn("stop");
+		assert.equal(starts.length, 0, "post-probe_done closing sentence must not retry probe");
+		assert.equal(writer.ended, true);
+		run.close();
+	}
 });
 
 test("StepWriter and stripLeakedToolCallLines strip pseudo-tool-call lines in streaming without delaying normal prose", async () => {
@@ -1669,6 +1815,20 @@ test("StepWriter and stripLeakedToolCallLines strip pseudo-tool-call lines in st
 		const result = await writer.out.result();
 		assert.equal(result.content.length, 1);
 		assert.equal(result.content[0]?.type, "toolCall");
+		assert.deepEqual(writer.leakedToolNames, ["probe"]);
+	}
+
+	// Verify LeakedToolCallFilter normalizes leaked tool names across bracketed & XML formats
+	{
+		const filter = new LeakedToolCallFilter();
+		const chunked = Array.from(
+			"Text.\n[tool call: mcp_learnharness_quiz]\n[tool call explain]\n<tool_call name=\"mcp_learnharness_recall\">\n</tool_call>\n[tool call: mcp__learnharness__problem]\n",
+		);
+		let out = "";
+		for (const ch of chunked) out += filter.push(ch);
+		out += filter.flush();
+		assert.equal(out, "Text.\n");
+		assert.deepEqual(filter.leakedToolNames, ["quiz", "explain", "recall", "problem"]);
 	}
 });
 

@@ -1,6 +1,8 @@
 ## The question tools
 
-Two instruments. The quiz tool (its exact name depends on the quizzing mechanic the learner chose — multiple choice or free recall) for questions with a known correct answer; `ask_user_question` for everything else. Each tool's own description carries its mechanics — read it before first use. What the questions should BE is here.
+Two instruments. The graded question tool — `probe`/`recall` in probing, `quiz`/`explain` in teaching (multiple choice vs. free recall) — for questions with a known correct answer; `ask_user_question` for ungraded clarifications and preferences. Each tool's own description carries its mechanics — read it before first use. What the questions should BE is here.
+
+**Tool-Emission Law:** Never write or announce a graded or clarifying question in chat prose without invoking the native question tool in that very same turn. Ending a turn on a transition sentence (*"Here is a quick check..."*, *"Let's test this..."*) without calling the tool leaves the learner with no question card.
 
 ### Building graded questions — the invariant craft
 

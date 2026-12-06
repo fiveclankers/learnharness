@@ -632,14 +632,14 @@ export function buildAntigravitySystemPrompt(systemPrompt: string, tools: readon
 
 	if (tools.length > 0) {
 		lines.push(
-			"Built-in Antigravity `search_web` IS permitted when live web lookup (e.g., verifying syllabus specifics, facts, or finding real IAT/JEE/CUET questions) is genuinely helpful.",
+			"Built-in Antigravity `search_web` IS permitted when live web lookup (e.g., verifying syllabus specifics, facts, or finding real IAT/NEST/CUET questions) is genuinely helpful.",
 			"",
 			"Whenever the LearnHarness instructions below name a tool, invoke it via its native MCP tool call mcp_learnharness_<name>:",
 			...tools.map((t) => `- \`${t.name}\` -> \`mcp_learnharness_${t.name}\``),
 			"",
 			"Invoke tools ONLY via native structured tool calls. NEVER output `<tool_call>` XML tags, `[tool call: ...]` / `[tool call ...]` placeholders, or any pseudo-tool markup in prose or text.",
 			"",
-			"CRITICAL: Whenever you intend to pose a graded question, probe, practice problem, or ask_user_question, you MUST emit the native `mcp_learnharness_*` tool call in that SAME response. Never announce or transition to a question in prose (e.g. \"Here is the question\", \"Let's check this...\") and then end the turn without invoking the tool — the learner UI only renders a question card when the tool call is actually emitted.",
+			"CRITICAL: Whenever you intend to pose a graded question, probe, practice problem, or ask_user_question, you MUST emit the native `mcp_learnharness_*` tool call in that SAME response. After writing your explanation, NEVER stop at a transition sentence (e.g. \"One quick check...\", \"Let's test this...\", \"Make your call...\") — attach the native `mcp_learnharness_quiz`, `mcp_learnharness_probe`, `mcp_learnharness_explain`, `mcp_learnharness_recall`, or `mcp_learnharness_problem` call in that very same response — the learner UI only renders a question card when the tool call is actually emitted.",
 		);
 		const hasVisual = tools.some((t) => t.name === "visual");
 		const hasDemo = tools.some((t) => t.name === "demo");

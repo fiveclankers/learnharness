@@ -15,7 +15,9 @@ after(() => {
 
 const {
 	GEMINI_VISUAL_STEER_RULE,
+	buildCodexTutorRule,
 	buildGeminiVisualSteerRule,
+	codexTutorRuleApplies,
 	composeInstructions,
 	createPracticeAgent,
 	createProberAgent,
@@ -110,5 +112,78 @@ describe("teacher visual steering prompt composition", () => {
 		assert.match(teacherPrompt, /Never fire a figure-dependent `quiz` or `explain` check until the `visual`\/`demo` has actually arrived/);
 		assert.match(GEMINI_VISUAL_STEER_RULE, /when enabled in your instructions, inline `smiles`.*and `tikz`/);
 		assert.match(buildGeminiVisualSteerRule([]), /when enabled in your instructions, inline `smiles`.*and `tikz`/);
+		assert.match(GEMINI_VISUAL_STEER_RULE, /never put `\$LaTeX\$` inside Mermaid arrows/);
+		assert.doesNotMatch(GEMINI_VISUAL_STEER_RULE, /with `\$LaTeX\$` labels where helpful/);
+		assert.match(GEMINI_VISUAL_STEER_RULE, /Never let deciding on a visual cause you to drop or skip the turn's question\/check tool call\./);
+	});
+});
+
+describe("codexTutorRuleApplies & buildCodexTutorRule", () => {
+	it("applies to prober, teacher, and practice for openai-codex-subscription or openai-codex-responses when tools are not overridden", () => {
+		const codexModels = [
+			{ provider: "openai-codex-subscription", api: "openai-codex-responses" },
+			{ provider: "openai-codex-subscription", api: "openai-responses" },
+			{ provider: "openai-codex", api: "openai-codex-responses" },
+		];
+		for (const model of codexModels) {
+			for (const kind of ["prober", "teacher", "practice"] as const) {
+				assert.equal(codexTutorRuleApplies(kind, model), true, `${model.provider}/${model.api} ${kind}`);
+				assert.equal(codexTutorRuleApplies(kind, model, true), false, `${model.provider}/${model.api} ${kind} overridden`);
+			}
+		}
+
+		const nonCodexModels = [
+			{ provider: "openai", api: "openai-responses" },
+			{ provider: "antigravity", api: "google-gemini-cli" },
+			{ provider: "anthropic", api: "anthropic-messages" },
+			{ provider: "xai-subscription", api: "openai-completions" },
+		];
+		for (const model of nonCodexModels) {
+			for (const kind of ["prober", "teacher", "practice"] as const) {
+				assert.equal(codexTutorRuleApplies(kind, model), false, `${model.provider}/${model.api} ${kind}`);
+			}
+		}
+	});
+
+	it("builds a concise, role-aware recency anchor and wires it into prober, teacher, and practice agents", () => {
+		const teacherRule = buildCodexTutorRule("teacher");
+		const teacherNoJobsRule = buildCodexTutorRule("teacher", []);
+		const proberRule = buildCodexTutorRule("prober");
+		const practiceRule = buildCodexTutorRule("practice");
+
+		for (const rule of [teacherRule, proberRule, practiceRule]) {
+			assert.match(rule, /## Codex tutor anchor/);
+			assert.match(rule, /IAT 2027 & NEST 2027/);
+			assert.match(rule, /thinking.*thinkingWhileReading/);
+			assert.match(rule, /list_sessions.*list_propositions/);
+		}
+		assert.match(teacherRule, /`visual` \/ `demo`/);
+		assert.match(teacherRule, /never `\$LaTeX\$` in arrows/);
+		assert.doesNotMatch(teacherNoJobsRule, /`visual`|`demo`/);
+		assert.doesNotMatch(proberRule, /\*\*Visuals\*\*/);
+		assert.doesNotMatch(practiceRule, /\*\*Visuals\*\*/);
+
+		const codexEngine = fauxEngineFor("openai-codex-subscription", "gpt-6.2-sol");
+		const baseTeacher = composeInstructions("teacher");
+		const baseProber = composeInstructions("prober");
+		const basePractice = composeInstructions("practice");
+
+		const teacher = createTeacherAgent(undefined, { engine: codexEngine });
+		assert.equal(teacher.state.systemPrompt, `${baseTeacher}\n\n---\n\n${teacherNoJobsRule}`);
+
+		const teacherWithJobs = createTeacherAgent(
+			{ chatId: "ct1", jobs: { chatId: "ct1", jobStore: {} as never, dispatch: () => ({ id: "j1" }) as never } } as never,
+			{ engine: codexEngine },
+		);
+		assert.equal(teacherWithJobs.state.systemPrompt, `${baseTeacher}\n\n---\n\n${teacherRule}`);
+
+		const prober = createProberAgent({ chatId: "cp1", searchAvailable: () => false } as never, { engine: codexEngine });
+		assert.equal(prober.state.systemPrompt, `${baseProber}\n\n---\n\n${proberRule}`);
+
+		const practice = createPracticeAgent({ chatId: "cpr1", chatStore: { getChat: () => null } } as never, { engine: codexEngine });
+		assert.equal(practice.state.systemPrompt, `${basePractice}\n\n---\n\n${practiceRule}`);
+
+		const overriddenTeacher = createTeacherAgent(undefined, { engine: codexEngine, tools: {} });
+		assert.equal(overriddenTeacher.state.systemPrompt, baseTeacher);
 	});
 });

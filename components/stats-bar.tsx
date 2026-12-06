@@ -4,13 +4,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
 	ANTIGRAVITY_PROVIDER,
 	CLAUDE_CODE_PROVIDER,
+	CODEX_PROVIDER,
+	codexTurnSummary,
 	hasMeasuredTurnUsage,
 	isAntigravityTurn,
+	isCodexQuotaResponse,
+	isCodexTurn,
 	sessionCacheHitRate,
 	subscriptionLabels,
 	subscriptionLabel,
 	summarizeAcpSessionUsage,
+	summarizeCodexSessionUsage,
 	type cliContextWindowOf,
+	type CodexQuotaResponse,
 	type SessionPricing,
 	type TurnUsage,
 } from "@/src/core";
@@ -43,6 +49,133 @@ function isAntigravityQuotaResponse(value: unknown): value is AntigravityQuotaVi
 	if (!value || typeof value !== "object") return false;
 	const v = value as Record<string, unknown>;
 	return typeof v.available === "boolean" && Array.isArray(v.windows) && typeof v.stale === "boolean";
+}
+
+type ActiveQuotaProvider = "antigravity" | "openai-codex";
+
+type QuotaState =
+	| { provider: "antigravity"; data: AntigravityQuotaView | null; loading: boolean; error: string | null }
+	| { provider: "openai-codex"; data: CodexQuotaResponse | null; loading: boolean; error: string | null };
+
+interface QuotaWindowDisplay {
+	id: string;
+	label: string;
+	remainingPercent: number;
+	resetsAt?: string;
+}
+
+function QuotaLimitsSection({
+	prefix,
+	subtitle,
+	sourceBadge,
+	loading,
+	error,
+	available,
+	stale,
+	accountLabel,
+	windows,
+	hasPayload,
+	onRefresh,
+}: {
+	prefix: "antigravity" | "codex";
+	subtitle?: string;
+	sourceBadge?: string;
+	loading: boolean;
+	error: string | null;
+	available: boolean;
+	stale: boolean;
+	accountLabel: string | null | undefined;
+	windows: QuotaWindowDisplay[];
+	hasPayload: boolean;
+	onRefresh: () => void;
+}) {
+	return (
+		<div data-testid={`${prefix}-quota-section`} className="mt-2.5 border-t pt-2">
+			<div className="mb-1.5 flex items-center justify-between gap-2">
+				<div className="flex min-w-0 items-center gap-1.5">
+					<span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						Account limits
+					</span>
+					{sourceBadge && (
+						<span data-testid={`${prefix}-quota-source`} className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+							{sourceBadge}
+						</span>
+					)}
+					{stale && (
+						<span data-testid={`${prefix}-quota-stale`} className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+							Stale
+						</span>
+					)}
+				</div>
+				<button
+					type="button"
+					data-testid={`${prefix}-quota-refresh`}
+					onClick={onRefresh}
+					disabled={loading}
+					className="shrink-0 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+				>
+					{loading ? "Refreshing…" : "Refresh"}
+				</button>
+			</div>
+			{subtitle && (
+				<div data-testid={`${prefix}-quota-subtitle`} className="mb-1 truncate text-[11px] text-muted-foreground/80">
+					{subtitle}
+				</div>
+			)}
+			{available && accountLabel && (
+				<div data-testid={`${prefix}-quota-account`} className="mb-1.5 truncate text-[11px] text-muted-foreground/80">
+					{accountLabel}
+				</div>
+			)}
+			{loading && !hasPayload && !error ? (
+				<p data-testid={`${prefix}-quota-loading`} className="text-muted-foreground">
+					Checking limits…
+				</p>
+			) : error || (hasPayload && !available) ? (
+				<div data-testid={`${prefix}-quota-unavailable`} title={error ?? undefined} className="text-muted-foreground">
+					<span>Limits unavailable</span>
+					{error && (
+						<p className="mt-0.5 text-[11px] text-muted-foreground/80">{error}</p>
+					)}
+				</div>
+			) : hasPayload && windows.length === 0 ? (
+				<p data-testid={`${prefix}-quota-unavailable`} className="text-muted-foreground">
+					Limits unavailable
+				</p>
+			) : hasPayload && windows.length > 0 ? (
+				<ul data-testid={`${prefix}-quota-windows`} className="flex flex-col gap-2">
+					{windows.map((w) => {
+						const pct = Number.isFinite(w.remainingPercent)
+							? Math.max(0, Math.min(100, Math.round(w.remainingPercent)))
+							: 0;
+						const resetText = formatResetCountdown(w.resetsAt);
+						return (
+							<li key={w.id} data-testid={`${prefix}-quota-window-${w.id}`} className="flex flex-col gap-1">
+								<div className="flex items-center justify-between gap-2">
+									<span className="truncate text-muted-foreground">{w.label}</span>
+									<span className="shrink-0 tabular-nums text-card-foreground">{pct}% left</span>
+								</div>
+								<div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+									<div
+										role="progressbar"
+										aria-label={w.label}
+										aria-valuemin={0}
+										aria-valuemax={100}
+										aria-valuenow={pct}
+										className="h-full rounded-full bg-foreground/60 transition-all"
+										style={{ width: `${pct}%` }}
+									/>
+								</div>
+								{resetText && (
+									<span className="text-[11px] text-muted-foreground/80">resets {resetText}</span>
+								)}
+							</li>
+						);
+					})}
+				</ul>
+			) : null}
+		</div>
+	);
 }
 
 function hasValidReportedCost(cost: TurnUsage["reportedCost"]): cost is { amount: number; currency: string } {
@@ -127,11 +260,18 @@ export function StatsBar({
 		setSelectedModel(model);
 		onModelChange?.(model);
 	}, [onModelChange]);
+	const activeModel = selectedModel ?? turns.at(-1)?.model;
+	const activeQuotaProvider: ActiveQuotaProvider | null =
+		activeModel?.startsWith(`${ANTIGRAVITY_PROVIDER}:`) === true
+			? "antigravity"
+			: activeModel?.startsWith(`${CODEX_PROVIDER}:`) === true
+				? "openai-codex"
+				: null;
 	// Same dropdown discipline as the model control (owner, df4433f treatment,
 	// stats round 1): close on any pointerdown outside the bar or on Escape.
 	const barRef = useRef<HTMLDivElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
-	const canOpen = !!(chatId || turns.length > 0);
+	const canOpen = !!(chatId || turns.length > 0 || activeQuotaProvider !== null);
 	const popupLayer = usePopoverDismiss(barRef, open && canOpen, () => setOpen(false), { layerRootRef: panelRef });
 	// The picker reports its effective selection. CLI windows are session-
 	// scoped; unknown metadata always means usage-only, never a guessed maximum.
@@ -141,6 +281,7 @@ export function StatsBar({
 	const contextLabel = formatContextMeasurement(contextTokens, limit);
 	const cacheHitRate = useMemo(() => sessionCacheHitRate({ turns }), [turns]);
 	const acpSummary = useMemo(() => summarizeAcpSessionUsage(turns), [turns]);
+	const codexSummary = useMemo(() => summarizeCodexSessionUsage(turns), [turns]);
 	const { cost = 0, unpriced = turns.length, subscription = 0 } = pricing ?? {};
 	// Honest cost: show dollars only when at least one turn priced;
 	// otherwise "—" (never a fake $0.0000).
@@ -162,64 +303,80 @@ export function StatsBar({
 		...(hasClaudeCode ? ["CLI"] : []),
 	];
 	const costLabel = planCostLabel(totalUsd, costLabels);
-	const displayCacheHitRate = turns.length > 0 && acpSummary.acpTurnCount === turns.length
-		? acpSummary.cacheHitRate
-		: (cacheHitRate ?? acpSummary.cacheHitRate);
+	const displayCacheHitRate =
+		activeQuotaProvider === "openai-codex" && codexSummary.turnCount > 0
+			? codexSummary.cacheHitRate
+			: activeQuotaProvider === "antigravity" && acpSummary.acpTurnCount > 0
+				? acpSummary.cacheHitRate
+				: cacheHitRate;
+	const cacheHitRateLabel =
+		activeQuotaProvider === "openai-codex" && codexSummary.turnCount > 0 && codexSummary.turnCount < turns.length
+			? "Codex cache hit rate"
+			: activeQuotaProvider === "antigravity" && acpSummary.acpTurnCount > 0 && acpSummary.acpTurnCount < turns.length
+				? "Antigravity cache hit rate"
+				: "Cache hit rate";
 	const antigravityReportedCount = turns.filter((turn) => isAntigravityTurn(turn) && hasValidReportedCost(turn.reportedCost)).length;
 	const displayUnpriced = Math.max(0, unpriced - antigravityReportedCount);
 	const hasReportedCacheRead = turns.some(
 		(turn) => isAntigravityTurn(turn) && hasMeasuredTurnUsage(turn) && turn.steps.some((step) => typeof step.cacheReadTokens === "number"),
 	);
-	const showAntigravityQuota = selectedModel?.startsWith(`${ANTIGRAVITY_PROVIDER}:`) === true || hasAntigravity;
 
-	const [quota, setQuota] = useState<AntigravityQuotaView | null>(null);
-	const [quotaLoading, setQuotaLoading] = useState(false);
-	const [quotaError, setQuotaError] = useState<string | null>(null);
+	const [quotaState, setQuotaState] = useState<QuotaState | null>(null);
 	const quotaRequestId = useRef(0);
 
-	const loadQuota = useCallback(async (refresh: boolean) => {
+	const loadQuota = useCallback(async (provider: ActiveQuotaProvider, refresh: boolean) => {
 		const reqId = ++quotaRequestId.current;
-		setQuotaLoading(true);
-		setQuotaError(null);
+		setQuotaState((prev) => ({
+			provider,
+			data: prev?.provider === provider ? prev.data : null,
+			loading: true,
+			error: null,
+		} as QuotaState));
 		try {
-			const url = refresh ? "/api/antigravity/quota?refresh=1" : "/api/antigravity/quota";
-			const res = await fetch(url, {
-				cache: "no-store",
-				headers: { "x-learnharness-antigravity": "1" },
-			});
+			const baseUrl = provider === "antigravity" ? "/api/antigravity/quota" : "/api/codex/quota";
+			const url = refresh ? `${baseUrl}?refresh=1` : baseUrl;
+			const init: RequestInit = provider === "antigravity"
+				? { cache: "no-store", headers: { "x-learnharness-antigravity": "1" } }
+				: { cache: "no-store" };
+			const res = await fetch(url, init);
 			const body = (await res.json().catch(() => null)) as unknown;
 			if (quotaRequestId.current !== reqId) return;
 			if (!res.ok) {
 				const msg = (body && typeof body === "object" && "error" in body && typeof (body as { error?: unknown }).error === "string")
 					? (body as { error: string }).error
 					: `Limits request failed (${res.status})`;
-				setQuota(null);
-				setQuotaError(msg);
+				setQuotaState({ provider, data: null, loading: false, error: msg });
 				return;
 			}
-			if (isAntigravityQuotaResponse(body)) {
-				setQuota(body);
-				setQuotaError(null);
+			if (provider === "antigravity" && isAntigravityQuotaResponse(body)) {
+				setQuotaState({ provider: "antigravity", data: body, loading: false, error: null });
+			} else if (provider === "openai-codex" && isCodexQuotaResponse(body)) {
+				setQuotaState({ provider: "openai-codex", data: body, loading: false, error: null });
 			} else {
-				setQuota(null);
-				setQuotaError("Invalid quota response.");
+				setQuotaState({ provider, data: null, loading: false, error: "Invalid quota response." });
 			}
 		} catch (err) {
 			if (quotaRequestId.current !== reqId) return;
-			setQuota(null);
-			setQuotaError(err instanceof Error && err.message ? err.message : "Could not reach quota service.");
-		} finally {
-			if (quotaRequestId.current === reqId) setQuotaLoading(false);
+			setQuotaState({
+				provider,
+				data: null,
+				loading: false,
+				error: err instanceof Error && err.message ? err.message : "Could not reach quota service.",
+			});
 		}
 	}, []);
 
 	useEffect(() => {
-		if (!open || !canOpen || !showAntigravityQuota) return;
-		void loadQuota(false);
+		quotaRequestId.current++;
+		setQuotaState(null);
+		if (!open || !canOpen || activeQuotaProvider === null) return;
+		void loadQuota(activeQuotaProvider, false);
 		return () => {
 			quotaRequestId.current++;
 		};
-	}, [open, canOpen, showAntigravityQuota, loadQuota]);
+	}, [open, canOpen, activeQuotaProvider, loadQuota]);
+
+	const scopedQuota = quotaState?.provider === activeQuotaProvider ? quotaState : null;
 
 	return (
 		<div
@@ -279,12 +436,12 @@ export function StatsBar({
 								<p>Window reported by Claude Code; may be lower for auto-compaction.</p>
 							)}
 							<div className="flex justify-between gap-2">
-								<span>{subscription || (hasAntigravity && acpSummary.reportedCosts.length === 0 && pricedCount === 0) ? "Usage" : "Total cost"}</span>
+								<span>{subscription || ((hasAntigravity || codexSummary.turnCount > 0) && acpSummary.reportedCosts.length === 0 && pricedCount === 0) ? "Usage" : "Total cost"}</span>
 								<span className="tabular-nums text-card-foreground">{costLabel}</span>
 							</div>
 							{displayCacheHitRate !== null && (
 								<div data-testid="stats-cache-hit-rate" className="flex justify-between gap-2">
-									<span>Cache hit rate</span>
+									<span>{cacheHitRateLabel}</span>
 									<span className="tabular-nums text-card-foreground">{(displayCacheHitRate * 100).toFixed(1)}%</span>
 								</div>
 							)}
@@ -296,7 +453,7 @@ export function StatsBar({
 								</div>
 							)}
 						</div>
-						{hasAntigravity && (
+						{activeQuotaProvider === "antigravity" && hasAntigravity && (
 							<div data-testid="antigravity-token-breakdown" className="mt-2.5 border-t pt-2">
 								<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 									Antigravity tokens
@@ -350,82 +507,88 @@ export function StatsBar({
 								)}
 							</div>
 						)}
-						{showAntigravityQuota && (
-							<div data-testid="antigravity-quota-section" className="mt-2.5 border-t pt-2">
-								<div className="mb-1.5 flex items-center justify-between gap-2">
-									<div className="flex min-w-0 items-center gap-1.5">
-										<span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-											Account limits
-										</span>
-										{quota?.stale && (
-											<span data-testid="antigravity-quota-stale" className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-												Stale
-											</span>
-										)}
-									</div>
-									<button
-										type="button"
-										data-testid="antigravity-quota-refresh"
-										onClick={() => void loadQuota(true)}
-										disabled={quotaLoading}
-										className="shrink-0 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
-									>
-										{quotaLoading ? "Refreshing…" : "Refresh"}
-									</button>
+						{activeQuotaProvider === "openai-codex" && codexSummary.turnCount > 0 && (
+							<div data-testid="codex-tokens-section" className="mt-2.5 border-t pt-2">
+								<div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+									Codex tokens
 								</div>
-								{quota?.available && quota.accountLabel && (
-									<div data-testid="antigravity-quota-account" className="mb-1.5 truncate text-[11px] text-muted-foreground/80">
-										{quota.accountLabel}
-									</div>
-								)}
-								{quotaLoading && !quota && !quotaError ? (
-									<p data-testid="antigravity-quota-loading" className="text-muted-foreground">
-										Checking limits…
-									</p>
-								) : quotaError || (quota && !quota.available) ? (
-									<div data-testid="antigravity-quota-unavailable" title={quotaError ?? quota?.error ?? undefined} className="text-muted-foreground">
-										<span>Limits unavailable</span>
-										{(quotaError ?? quota?.error) && (
-											<p className="mt-0.5 text-[11px] text-muted-foreground/80">{quotaError ?? quota?.error}</p>
+								{codexSummary.measuredTurnCount > 0 ? (
+									<>
+										<div className="flex flex-col gap-1 text-muted-foreground">
+											<div className="flex justify-between gap-2">
+												<span>Input</span>
+												<span className="tabular-nums text-card-foreground">{formatTokens(codexSummary.inputTokens)}</span>
+											</div>
+											<div className="flex justify-between gap-2">
+												<span>Cached</span>
+												<span className="tabular-nums text-card-foreground">{formatTokens(codexSummary.cacheReadTokens)}</span>
+											</div>
+											{codexSummary.cacheWriteTokens > 0 && (
+												<div className="flex justify-between gap-2">
+													<span>Cache write</span>
+													<span className="tabular-nums text-card-foreground">{formatTokens(codexSummary.cacheWriteTokens)}</span>
+												</div>
+											)}
+											<div className="flex justify-between gap-2">
+												<span>Output</span>
+												<span className="tabular-nums text-card-foreground">
+													{codexSummary.reasoningTokens > 0
+														? `${formatTokens(codexSummary.outputTokens)} (incl. ${formatTokens(codexSummary.reasoningTokens)} reasoning)`
+														: formatTokens(codexSummary.outputTokens)}
+												</span>
+											</div>
+											<div className="flex justify-between gap-2">
+												<span>Total</span>
+												<span className="tabular-nums text-card-foreground">{formatTokens(codexSummary.totalTokens)}</span>
+											</div>
+										</div>
+										{codexSummary.measuredTurnCount < codexSummary.turnCount && (
+											<p data-testid="codex-usage-coverage" className="mt-1 text-[11px] text-muted-foreground/80">
+												Reported across {codexSummary.measuredTurnCount} of {codexSummary.turnCount} Codex turns
+											</p>
 										)}
-									</div>
-								) : quota && quota.windows.length === 0 ? (
-									<p data-testid="antigravity-quota-unavailable" className="text-muted-foreground">
-										Limits unavailable
+									</>
+								) : (
+									<p data-testid="codex-usage-unavailable" className="text-muted-foreground">
+										Usage unavailable
 									</p>
-								) : quota && quota.windows.length > 0 ? (
-									<ul data-testid="antigravity-quota-windows" className="flex flex-col gap-2">
-										{quota.windows.map((w) => {
-											const pct = Number.isFinite(w.remainingPercent)
-												? Math.max(0, Math.min(100, Math.round(w.remainingPercent)))
-												: 0;
-											const resetText = formatResetCountdown(w.resetsAt);
-											return (
-												<li key={w.id} data-testid={`antigravity-quota-window-${w.id}`} className="flex flex-col gap-1">
-													<div className="flex items-center justify-between gap-2">
-														<span className="truncate text-muted-foreground">{w.label}</span>
-														<span className="shrink-0 tabular-nums text-card-foreground">{pct}% left</span>
-													</div>
-													<div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-														<div
-															role="progressbar"
-															aria-label={w.label}
-															aria-valuemin={0}
-															aria-valuemax={100}
-															aria-valuenow={pct}
-															className="h-full rounded-full bg-foreground/60 transition-all"
-															style={{ width: `${pct}%` }}
-														/>
-													</div>
-													{resetText && (
-														<span className="text-[11px] text-muted-foreground/80">resets {resetText}</span>
-													)}
-												</li>
-											);
-										})}
-									</ul>
-								) : null}
+								)}
 							</div>
+						)}
+						{activeQuotaProvider === "antigravity" && (
+							<QuotaLimitsSection
+								prefix="antigravity"
+								loading={scopedQuota?.loading ?? false}
+								error={scopedQuota?.error ?? (scopedQuota?.provider === "antigravity" ? scopedQuota.data?.error ?? null : null)}
+								available={scopedQuota?.provider === "antigravity" ? (scopedQuota.data?.available ?? false) : false}
+								stale={scopedQuota?.provider === "antigravity" ? (scopedQuota.data?.stale ?? false) : false}
+								accountLabel={scopedQuota?.provider === "antigravity" ? scopedQuota.data?.accountLabel : null}
+								windows={scopedQuota?.provider === "antigravity" ? (scopedQuota.data?.windows ?? []) : []}
+								hasPayload={scopedQuota?.provider === "antigravity" && scopedQuota.data !== null}
+								onRefresh={() => void loadQuota("antigravity", true)}
+							/>
+						)}
+						{activeQuotaProvider === "openai-codex" && (
+							<QuotaLimitsSection
+								prefix="codex"
+								subtitle={`OpenAI Codex${scopedQuota?.provider === "openai-codex" && scopedQuota.data?.planType ? ` · ${scopedQuota.data.planType}` : ""}`}
+								sourceBadge={scopedQuota?.provider === "openai-codex" && scopedQuota.data?.source === "response-headers" ? "from last turn" : undefined}
+								loading={scopedQuota?.loading ?? false}
+								error={scopedQuota?.error ?? (scopedQuota?.provider === "openai-codex" ? scopedQuota.data?.error ?? null : null)}
+								available={scopedQuota?.provider === "openai-codex" ? (scopedQuota.data?.available ?? false) : false}
+								stale={scopedQuota?.provider === "openai-codex" ? (scopedQuota.data?.stale ?? false) : false}
+								accountLabel={scopedQuota?.provider === "openai-codex" ? scopedQuota.data?.accountLabel : null}
+								windows={scopedQuota?.provider === "openai-codex"
+									? (scopedQuota.data?.windows ?? []).map((w) => ({
+										id: w.id,
+										label: w.label,
+										remainingPercent: w.remainingFraction * 100,
+										resetsAt: w.resetAt ?? undefined,
+									}))
+									: []}
+								hasPayload={scopedQuota?.provider === "openai-codex" && scopedQuota.data !== null}
+								onRefresh={() => void loadQuota("openai-codex", true)}
+							/>
 						)}
 						{turns.length > 0 && (
 							<>
@@ -449,6 +612,11 @@ export function StatsBar({
 											} else {
 												turnLabel = "—";
 											}
+										} else if (isCodexTurn(turn)) {
+											const summary = codexTurnSummary(turn);
+											turnLabel = summary.hasMeasuredUsage && summary.totalTokens > 0
+												? `${formatTokens(summary.totalTokens)} tok`
+												: "—";
 										} else {
 											turnLabel = subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c));
 										}

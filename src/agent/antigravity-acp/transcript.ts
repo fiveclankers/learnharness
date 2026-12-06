@@ -5,6 +5,7 @@ export type PromptBlock = TextContent | ImageContent;
 const PREAMBLE = [
 	"The conversation so far is reproduced below, oldest first. Earlier messages and tool exchanges are prefixed with bracketed headers ([user], [assistant], [tool call <name>], [tool result <name>]).",
 	"Treat it as your own conversation history: continue as the assistant. Do not echo these bracketed transcript headers or emit XML tool tags; invoke tools natively.",
+	"Never write [tool call: ...] text or stop after announcing a question without emitting the native tool call.",
 ].join(" ");
 
 export function mergeTextBlocks(blocks: readonly PromptBlock[]): PromptBlock[] {
@@ -82,6 +83,41 @@ export function isLeakedToolCallLine(line: string): boolean {
 	return LEAKED_TOOL_CALL_LINE_RE.test(line);
 }
 
+function normalizeLeakedToolName(raw: string): string {
+	return raw
+		.trim()
+		.replace(/^['"`]|['"`]$/g, "")
+		.replace(/^(?:mcp__learnharness__|mcp_learnharness_|learnharness[:/.])/i, "")
+		.trim();
+}
+
+export function extractLeakedToolName(line: string): string | null {
+	const trimmed = line.trim();
+	const bracket = trimmed.match(/^\[tool\s*call(?:\s*:|\s+)([^\]]+)\]$/i);
+	if (bracket) {
+		const token = bracket[1]!.trim().split(/[\s({]+/)[0];
+		if (!token) return null;
+		const normalized = normalizeLeakedToolName(token);
+		return normalized || null;
+	}
+	const xmlOpen = trimmed.match(/^<tool_call\b([^>]*)>$/i);
+	if (xmlOpen) {
+		const attrs = xmlOpen[1] ?? "";
+		const attrMatch = attrs.match(/\b(?:name|tool)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+		const raw = attrMatch?.[1] ?? attrMatch?.[2] ?? attrMatch?.[3];
+		if (raw) {
+			const normalized = normalizeLeakedToolName(raw);
+			return normalized || null;
+		}
+		const bare = attrs.trim().split(/\s+/)[0];
+		if (bare && !bare.includes("=") && /^[a-z0-9_.:/-]+$/i.test(bare)) {
+			const normalized = normalizeLeakedToolName(bare);
+			return normalized || null;
+		}
+	}
+	return null;
+}
+
 function couldMatchLeakedToolCallPrefix(line: string): boolean {
 	const s = line.replace(/^[ \t\r]+/, "");
 	if (s.length === 0) return true;
@@ -115,6 +151,18 @@ export class LeakedToolCallFilter {
 	private emittedAny = false;
 	private justDroppedLeaked = false;
 	private trailingNewlines = 0;
+	private readonly _leakedToolNames: string[] = [];
+
+	get leakedToolNames(): readonly string[] {
+		return this._leakedToolNames;
+	}
+
+	private recordLeakedLine(line: string): void {
+		const name = extractLeakedToolName(line);
+		if (name) {
+			this._leakedToolNames.push(name);
+		}
+	}
 
 	private countNewlines(s: string): number {
 		let count = 0;
@@ -162,6 +210,7 @@ export class LeakedToolCallFilter {
 				const line = this.pendingLine;
 				this.pendingLine = "";
 				if (isLeakedToolCallLine(line)) {
+					this.recordLeakedLine(line);
 					this.justDroppedLeaked = true;
 					if (!this.emittedAny) {
 						this.pendingBlanks = "";
@@ -208,6 +257,7 @@ export class LeakedToolCallFilter {
 			const line = this.pendingLine;
 			this.pendingLine = "";
 			if (isLeakedToolCallLine(line)) {
+				this.recordLeakedLine(line);
 				this.justDroppedLeaked = true;
 				if (!this.emittedAny) {
 					this.pendingBlanks = "";

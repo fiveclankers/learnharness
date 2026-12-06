@@ -224,8 +224,9 @@ export function buildGeminiVisualSteerRule(tools?: readonly { name: string }[]):
 	return (
 		"## Visual intuition check\n\n" +
 		`Before finishing a teaching explanation, pause briefly to check whether a picture (${modalityList}) would make the idea click faster than prose alone. ` +
-		`Proactively emit an inline \`mermaid\` diagram (with \`$LaTeX$\` labels where helpful)${dispatchClause} — or, when enabled in your instructions, inline \`smiles\` for organic/chemical structures and \`tikz\` for static plots, FBDs, or circuits — when geometry, fields, vectors, mechanisms, molecules, cycles, biological structures, or baseline curves ($x^2$, $x^3$, $|x|$, $e^x$, $\\ln x$, trig, concavity) carry the intuition. ` +
-		"Skip visuals on pure symbolic or algebraic grinds where a plot adds nothing."
+		`Proactively emit an inline \`mermaid\` diagram (use plain text / Unicode labels in Mermaid edges — never put \`$LaTeX$\` inside Mermaid arrows)${dispatchClause} — or, when enabled in your instructions, inline \`smiles\` for organic/chemical structures and \`tikz\` for static plots, FBDs, or circuits — when geometry, fields, vectors, mechanisms, molecules, cycles, biological structures, or baseline curves ($x^2$, $x^3$, $|x|$, $e^x$, $\\ln x$, trig, concavity) carry the intuition. ` +
+		"Skip visuals on pure symbolic or algebraic grinds where a plot adds nothing. " +
+		"Never let deciding on a visual cause you to drop or skip the turn's question/check tool call."
 	);
 }
 
@@ -250,6 +251,42 @@ export function visualSteerApplies(
 	);
 }
 
+/** Returns true for prober, teacher, and practice agents running on OpenAI Codex
+ *  (subscription or openai-codex-responses API) when tools are not overridden. */
+export function codexTutorRuleApplies(
+	kind: AgentKind,
+	model: Pick<Model<Api>, "provider"> & { api?: Model<Api>["api"] | string },
+	toolsOverridden = false,
+): boolean {
+	return (
+		(kind === "prober" || kind === "teacher" || kind === "practice") &&
+		!toolsOverridden &&
+		(model.provider === "openai-codex-subscription" || model.api === "openai-codex-responses")
+	);
+}
+
+/** Build the concise recency anchor appended to OpenAI Codex agent prompts
+ *  to counter terse CLI defaults and anchor personalization, rigor, and visuals. */
+export function buildCodexTutorRule(kind: AgentKind, tools?: readonly { name: string }[]): string {
+	const hasVisual = !tools || tools.some((t) => t.name === "visual");
+	const hasDemo = !tools || tools.some((t) => t.name === "demo");
+	const asyncTools = [hasVisual ? "`visual`" : null, hasDemo ? "`demo`" : null].filter(Boolean);
+	const visualToolClause = asyncTools.length > 0 ? ` or dispatch ${asyncTools.join(" / ")}` : "";
+	const lines = [
+		"## Codex tutor anchor",
+		"",
+		"- **Tutor role**: You are LearnHarness's live personal tutor (not a terse coding CLI). Never compress explanations into telegraphic 4-line summaries or generic textbook outlines — give vivid, crystal-clear, minimal-friction intuition prose that grounds every symbol/actor before questioning.",
+		"- **Personalization**: Always read and respond directly to the learner's `thinking` / `thinkingWhileReading` traces and graph history (`list_sessions` / `list_propositions` when available) with honest, non-patronizing feedback (no empty praise).",
+		"- **Difficulty floor (IAT 2027 & NEST 2027)**: Hold real conceptual rigor (Tier 1: IAT 2027 & NEST 2027; Tier 2: CUET UG PCM; JEE Main S2 diagnostic only). Never soften into trivial CBSE recall or imposter-syndrome busywork. Single misses don't need softening; repeated misses need a clean root-intuition rebuild before re-testing at rigor.",
+		...(kind === "teacher"
+			? [
+					`- **Visuals**: Proactively emit inline \`mermaid\` (plain text / Unicode labels, never \`$LaTeX$\` in arrows)${visualToolClause} when geometry, mechanisms, molecules, or graphs carry the intuition faster than prose; never drop the turn's question/check tool call because of a visual.`,
+				]
+			: []),
+	];
+	return lines.join("\n");
+}
+
 function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: AgentTool<any, any>[], nodeExists?: (nodeId: string) => boolean,
 	practice?: { gate: PracticeGate; graphNodes: PracticeToolContext["graphNodes"] }) {
 	// Practice never reaches the role fallback (the handler ALWAYS injects
@@ -261,6 +298,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 	const narrationGuard = narrationGuardApplies(kind, engine.model, opts.tools !== undefined);
 	const narrationHooks = narrationGuard ? makeNarrationGuard() : undefined;
 	const visualSteer = visualSteerApplies(kind, engine.model, opts.tools !== undefined);
+	const codexTutor = codexTutorRuleApplies(kind, engine.model, opts.tools !== undefined);
 	const composedPrompt = opts.promptSwitches
 		? composeInstructions(kind, opts.promptSwitches)
 		: composedInstructions[kind]!;
@@ -268,6 +306,7 @@ function baseAgentOptions(kind: AgentKind, opts: AgentBuildOptions, tools: Agent
 		composedPrompt,
 		...(narrationGuard ? [SEND_TO_USER_DELIVERY_RULE] : []),
 		...(visualSteer ? [buildGeminiVisualSteerRule(tools)] : []),
+		...(codexTutor ? [buildCodexTutorRule(kind, tools)] : []),
 	].join("\n\n---\n\n");
 	// Bind native read and preserve the kind/model-aware Claude output gate
 	// before resolving additive plugins. Explicit registries remain caller-owned.
