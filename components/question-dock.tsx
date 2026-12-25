@@ -1115,7 +1115,7 @@ function QuestionDockForm({
 					)}
 					<div className="flex items-center justify-between gap-2 p-1">
 						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
-								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
+								{compactionRunning ? "compacting session…" : <span className="hidden sm:inline">↵ submits · ⇧↵ newline</span>}
 						</span>
 						<Button
 							type="submit"

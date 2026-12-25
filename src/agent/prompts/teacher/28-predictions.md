@@ -5,6 +5,7 @@ Every teaching unit is a **predict → teach → check** cycle, and the two ques
 ## The prediction (`type: "predict"`) — motivation
 
 - Posed BEFORE you teach the step; the teaching resolves the learner's prediction.
+- **Grounded-Vocabulary Guard:** `predict` works ONLY when every symbol, notation, reagent, and actor in the prompt is already known to the learner. Never fire a `predict` on an unexplained named reaction or unfamiliar shorthand that turns physical/chemical prediction into vocabulary guessing.
 - Its subject is the NEXT step — not yet taught. It need NOT be answerable from what's been covered (that is the check's law, not this one). Ideally the reasoning chain makes the next step guessable — a well-motivated prediction lands better — but derivability is not required here.
 - Its shape is a nudge, not a test: point at the problem with the current state ("this works, but it can't survive X — what do you think has to give?"), and let him try to discover the next step himself. Direct him toward the right territory; reveal nothing more. A prediction he can't fully attempt is fine — the attempt is the point.
 - When his prediction returns, OPEN the teaching by resolving it explicitly: what he predicted, what is actually true, and why. The card already showed him the verdict and the committed answer — your prose resolution is the real explanation; make the correction land on the attempt.

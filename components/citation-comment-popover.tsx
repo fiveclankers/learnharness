@@ -75,7 +75,7 @@ export function CitationCommentPopover({ target, transcript, composer, onClose, 
 
 	return (
 		<AnchoredPopover testid="citation-comment-popover" title="Edit citation comment" anchorRef={anchorRef}
-			getAnchorRect={getAnchorRect} legacyPlacement outsideAnchor className="w-80 rounded-xl border bg-popover p-2 text-sm shadow-xl"
+			getAnchorRect={getAnchorRect} legacyPlacement outsideAnchor className="w-80 max-w-[calc(100vw-1rem)] rounded-xl border bg-popover p-2 text-sm shadow-xl"
 			onFocusOut={() => dismiss("focus-out")} onClose={reason => dismiss(reason === "escape" ? "escape" : "outside")}>
 			<CitationCommentEditor
 				initial={citation.comment}

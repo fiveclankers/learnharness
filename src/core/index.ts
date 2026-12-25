@@ -68,7 +68,16 @@ export { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 export type { NativeSubscriptionProviderId, NativeSubscriptionLogicalId, NativeSubscriptionStatus, NativeSubscriptionSnapshot, NativeSubscriptionScope, NativeSubscriptionControlBridge, SubscriptionInteraction, SubscriptionPrompt } from "./contracts/subscriptions.ts";
 export * from "./cost-summary.ts";
 export { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_MINIMUM_VERSION, CLAUDE_CODE_MODEL_ALIASES, type ClaudeCodeStatus } from "./contracts/claude-code.ts";
-export { ANTIGRAVITY_PROVIDER, ANTIGRAVITY_MINIMUM_VERSION, isAntigravitySideContinuationUnavailable, type AntigravityStatus } from "./contracts/antigravity.ts";
+export {
+	ANTIGRAVITY_PROVIDER,
+	ANTIGRAVITY_MINIMUM_VERSION,
+	isAntigravitySideContinuationUnavailable,
+	type AntigravityStatus,
+	type AntigravityQuotaWindowKind,
+	type AntigravityQuotaWindow,
+	type AntigravityQuotaResponse,
+} from "./contracts/antigravity.ts";
+export * from "./contracts/codex-quota.ts";
 export { parseAntigravityVersion } from "./antigravity-version.ts";
 export * from "./fuzzy.ts";
 // settings.ts + settings-resolution.ts (settings-storage wave, 2026-09-19):

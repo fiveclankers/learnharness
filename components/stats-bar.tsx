@@ -1,14 +1,159 @@
 "use client";
 
-import { useCallback, useContext, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ANTIGRAVITY_PROVIDER, CLAUDE_CODE_PROVIDER, sessionCacheHitRate, subscriptionLabels, subscriptionLabel, type cliContextWindowOf, type SessionPricing, type TurnUsage } from "@/src/core";
-import { formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
+import {
+	ANTIGRAVITY_PROVIDER,
+	CLAUDE_CODE_PROVIDER,
+	isCodexQuotaResponse,
+	sessionCacheHitRate,
+	subscriptionLabels,
+	subscriptionLabel,
+	type AntigravityQuotaResponse,
+	type cliContextWindowOf,
+	type CodexQuotaResponse,
+	type SessionPricing,
+	type TurnUsage,
+} from "@/src/core";
+import { formatResetCountdown, formatTokens, formatUsd, planCostLabel, prettyModel } from "@/components/usage-format";
 import { ComposerModelSeed, ModelControl, catalogLimits, composerModelLabel, longestThinkingLabel, modelLabelCells, useModelCatalog } from "@/components/model-picker";
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 import { useInteractionLayers } from "@/components/interaction-layers";
 import { Hint } from "@/components/ui/hint";
+
+function isAntigravityQuotaResponse(value: unknown): value is AntigravityQuotaResponse {
+	if (!value || typeof value !== "object") return false;
+	const v = value as Record<string, unknown>;
+	return typeof v.available === "boolean" && Array.isArray(v.windows) && typeof v.stale === "boolean";
+}
+
+type ActiveQuotaProvider = "antigravity" | "chatgpt";
+
+type QuotaState =
+	| { provider: "antigravity"; data: AntigravityQuotaResponse | null; loading: boolean; error: string | null }
+	| { provider: "chatgpt"; data: CodexQuotaResponse | null; loading: boolean; error: string | null };
+
+interface QuotaWindowDisplay {
+	id: string;
+	label: string;
+	remainingPercent: number;
+	resetsAt?: string;
+}
+
+function QuotaLimitsSection({
+	prefix,
+	subtitle,
+	sourceBadge,
+	loading,
+	error,
+	available,
+	stale,
+	accountLabel,
+	windows,
+	hasPayload,
+	onRefresh,
+}: {
+	prefix: "antigravity" | "codex";
+	subtitle?: string;
+	sourceBadge?: string;
+	loading: boolean;
+	error: string | null;
+	available: boolean;
+	stale: boolean;
+	accountLabel: string | null | undefined;
+	windows: QuotaWindowDisplay[];
+	hasPayload: boolean;
+	onRefresh: () => void;
+}) {
+	return (
+		<div data-testid={`${prefix}-quota-section`} className="mt-2.5 border-t pt-2">
+			<div className="mb-1.5 flex items-center justify-between gap-2">
+				<div className="flex min-w-0 items-center gap-1.5">
+					<span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+						Account limits
+					</span>
+					{sourceBadge && (
+						<span data-testid={`${prefix}-quota-source`} className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+							{sourceBadge}
+						</span>
+					)}
+					{stale && (
+						<span data-testid={`${prefix}-quota-stale`} className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+							Stale
+						</span>
+					)}
+				</div>
+				<button
+					type="button"
+					data-testid={`${prefix}-quota-refresh`}
+					onClick={onRefresh}
+					disabled={loading}
+					className="shrink-0 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+				>
+					{loading ? "Refreshing…" : "Refresh"}
+				</button>
+			</div>
+			{subtitle && (
+				<div data-testid={`${prefix}-quota-subtitle`} className="mb-1 truncate text-[11px] text-muted-foreground/80">
+					{subtitle}
+				</div>
+			)}
+			{available && accountLabel && (
+				<div data-testid={`${prefix}-quota-account`} className="mb-1.5 truncate text-[11px] text-muted-foreground/80">
+					{accountLabel}
+				</div>
+			)}
+			{loading && !hasPayload && !error ? (
+				<p data-testid={`${prefix}-quota-loading`} className="text-muted-foreground">
+					Checking limits…
+				</p>
+			) : error || (hasPayload && !available) ? (
+				<div data-testid={`${prefix}-quota-unavailable`} title={error ?? undefined} className="text-muted-foreground">
+					<span>Limits unavailable</span>
+					{error && (
+						<p className="mt-0.5 text-[11px] text-muted-foreground/80">{error}</p>
+					)}
+				</div>
+			) : hasPayload && windows.length === 0 ? (
+				<p data-testid={`${prefix}-quota-unavailable`} className="text-muted-foreground">
+					Limits unavailable
+				</p>
+			) : hasPayload && windows.length > 0 ? (
+				<ul data-testid={`${prefix}-quota-windows`} className="flex flex-col gap-2">
+					{windows.map((w) => {
+						const pct = Number.isFinite(w.remainingPercent)
+							? Math.max(0, Math.min(100, Math.round(w.remainingPercent)))
+							: 0;
+						const resetText = formatResetCountdown(w.resetsAt);
+						return (
+							<li key={w.id} data-testid={`${prefix}-quota-window-${w.id}`} className="flex flex-col gap-1">
+								<div className="flex items-center justify-between gap-2">
+									<span className="truncate text-muted-foreground">{w.label}</span>
+									<span className="shrink-0 tabular-nums text-card-foreground">{pct}% left</span>
+								</div>
+								<div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+									<div
+										role="progressbar"
+										aria-label={w.label}
+										aria-valuemin={0}
+										aria-valuemax={100}
+										aria-valuenow={pct}
+										className="h-full rounded-full bg-foreground/60 transition-all"
+										style={{ width: `${pct}%` }}
+									/>
+								</div>
+								{resetText && (
+									<span className="text-[11px] text-muted-foreground/80">resets {resetText}</span>
+								)}
+							</li>
+						);
+					})}
+				</ul>
+			) : null}
+		</div>
+	);
+}
 
 export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
 	const numerator = tokens === null ? "?" : formatTokens(tokens);
@@ -136,6 +281,68 @@ export function StatsBar({
 	const cliBilled = turns.some((turn) => turn.model.startsWith(`${CLAUDE_CODE_PROVIDER}:`) || turn.model.startsWith(`${ANTIGRAVITY_PROVIDER}:`));
 	const costLabel = planCostLabel(pricedCount > 0 ? cost : null, cliBilled ? [...providers, "CLI"] : providers);
 
+	const activeQuotaProvider: ActiveQuotaProvider | null = selectedModel?.startsWith(`${ANTIGRAVITY_PROVIDER}:`)
+		? "antigravity"
+		: selectedModel?.startsWith("chatgpt:")
+			? "chatgpt"
+			: null;
+	const [quotaState, setQuotaState] = useState<QuotaState | null>(null);
+	const quotaRequestId = useRef(0);
+
+	const loadQuota = useCallback(async (provider: ActiveQuotaProvider, refresh: boolean) => {
+		const reqId = ++quotaRequestId.current;
+		setQuotaState((prev) => ({
+			provider,
+			data: prev?.provider === provider ? prev.data : null,
+			loading: true,
+			error: null,
+		} as QuotaState));
+		try {
+			const baseUrl = provider === "antigravity" ? "/api/antigravity/quota" : "/api/codex/quota";
+			const url = refresh ? `${baseUrl}?refresh=1` : baseUrl;
+			const init: RequestInit = provider === "antigravity"
+				? { cache: "no-store", headers: { "x-learnharness-antigravity": "1" } }
+				: { cache: "no-store" };
+			const res = await fetch(url, init);
+			const body = (await res.json().catch(() => null)) as unknown;
+			if (quotaRequestId.current !== reqId) return;
+			if (!res.ok) {
+				const msg = (body && typeof body === "object" && "error" in body && typeof (body as { error?: unknown }).error === "string")
+					? (body as { error: string }).error
+					: `Limits request failed (${res.status})`;
+				setQuotaState({ provider, data: null, loading: false, error: msg });
+				return;
+			}
+			if (provider === "antigravity" && isAntigravityQuotaResponse(body)) {
+				setQuotaState({ provider: "antigravity", data: body, loading: false, error: null });
+			} else if (provider === "chatgpt" && isCodexQuotaResponse(body)) {
+				setQuotaState({ provider: "chatgpt", data: body, loading: false, error: null });
+			} else {
+				setQuotaState({ provider, data: null, loading: false, error: "Invalid quota response." });
+			}
+		} catch (err) {
+			if (quotaRequestId.current !== reqId) return;
+			setQuotaState({
+				provider,
+				data: null,
+				loading: false,
+				error: err instanceof Error && err.message ? err.message : "Could not reach quota service.",
+			});
+		}
+	}, []);
+
+	useEffect(() => {
+		quotaRequestId.current++;
+		setQuotaState(null);
+		if (!open || !hasStats || activeQuotaProvider === null) return;
+		void loadQuota(activeQuotaProvider, false);
+		return () => {
+			quotaRequestId.current++;
+		};
+	}, [open, hasStats, activeQuotaProvider, loadQuota]);
+
+	const scopedQuota = quotaState?.provider === activeQuotaProvider ? quotaState : null;
+
 	return (
 		<div className="lh-composer-fit">
 			{/* A per-instance length (only numbers, no model text) lets the
@@ -220,6 +427,41 @@ export function StatsBar({
 								</div>
 							)}
 						</div>
+						{activeQuotaProvider === "antigravity" && (
+							<QuotaLimitsSection
+								prefix="antigravity"
+								loading={scopedQuota?.loading ?? false}
+								error={scopedQuota?.error ?? (scopedQuota?.provider === "antigravity" ? scopedQuota.data?.error ?? null : null)}
+								available={scopedQuota?.provider === "antigravity" ? (scopedQuota.data?.available ?? false) : false}
+								stale={scopedQuota?.provider === "antigravity" ? (scopedQuota.data?.stale ?? false) : false}
+								accountLabel={scopedQuota?.provider === "antigravity" ? scopedQuota.data?.accountLabel : null}
+								windows={scopedQuota?.provider === "antigravity" ? (scopedQuota.data?.windows ?? []) : []}
+								hasPayload={scopedQuota?.provider === "antigravity" && scopedQuota.data !== null}
+								onRefresh={() => void loadQuota("antigravity", true)}
+							/>
+						)}
+						{activeQuotaProvider === "chatgpt" && (
+							<QuotaLimitsSection
+								prefix="codex"
+								subtitle={`ChatGPT${scopedQuota?.provider === "chatgpt" && scopedQuota.data?.planType ? ` · ${scopedQuota.data.planType}` : ""}`}
+								sourceBadge={scopedQuota?.provider === "chatgpt" && scopedQuota.data?.source === "response-headers" ? "from last turn" : undefined}
+								loading={scopedQuota?.loading ?? false}
+								error={scopedQuota?.error ?? (scopedQuota?.provider === "chatgpt" ? scopedQuota.data?.error ?? null : null)}
+								available={scopedQuota?.provider === "chatgpt" ? (scopedQuota.data?.available ?? false) : false}
+								stale={scopedQuota?.provider === "chatgpt" ? (scopedQuota.data?.stale ?? false) : false}
+								accountLabel={scopedQuota?.provider === "chatgpt" ? scopedQuota.data?.accountLabel : null}
+								windows={scopedQuota?.provider === "chatgpt"
+									? (scopedQuota.data?.windows ?? []).map((w) => ({
+										id: w.id,
+										label: w.label,
+										remainingPercent: w.remainingFraction * 100,
+										resetsAt: w.resetAt ?? undefined,
+									}))
+									: []}
+								hasPayload={scopedQuota?.provider === "chatgpt" && scopedQuota.data !== null}
+								onRefresh={() => void loadQuota("chatgpt", true)}
+							/>
+						)}
 						{turns.length > 0 && (
 							<>
 								<div className="mb-1 mt-2.5 border-t pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">

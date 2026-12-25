@@ -182,6 +182,7 @@ export function MenuShell({
 		buttons[next]?.focus();
 	};
 
+
 	// First pass: mounted hidden at the viewport's top-left so the layout
 	// effect can measure the real content height before anything is seen.
 	// The menu is positioned ONCE and then only re-anchored — no flash.
@@ -194,7 +195,7 @@ export function MenuShell({
 				data-testid={testid}
 				data-lh-menu=""
 				data-lh-menu-options={highlightOptions ? "" : undefined}
-				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden" }}
+				style={{ position: "fixed", left: 0, top: 0, visibility: "hidden", maxWidth: "calc(100vw - 1rem)" }}
 				className={menuClass}
 			>
 				{children}
@@ -211,7 +212,7 @@ export function MenuShell({
 			data-lh-menu-options={highlightOptions ? "" : undefined}
 			tabIndex={-1}
 			onKeyDown={onBodyKeyDown}
-			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, overflowY: "auto" }}
+			style={{ position: "fixed", zIndex: INTERACTION_LAYER_Z_BASE + layer.order, ...placed.style, maxHeight: placed.maxHeight, maxWidth: "calc(100vw - 1rem)", overflowY: "auto" }}
 			// The body is the arrow machine's focus home (input-less menus
 			// land focus here on open) — the focus STAYS, but the browser's
 			// default blue ring around it must not draw (owner, polish

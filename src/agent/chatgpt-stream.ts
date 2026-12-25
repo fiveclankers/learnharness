@@ -5,6 +5,7 @@ import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages"
 import { chatGPTAbortController, chatGPTScope, chatGPTScopeCurrent, chatGPTLease, chatGPTDenial } from "./chatgpt-bridge.ts";
 import type { AdmissionScope, ChatGPTDispatchLifecycle } from "./chatgpt-request-cycle.ts";
 import { capturePreparedBackgroundPayload } from "./background-capture.ts";
+import { recordCodexRateLimitHeaders } from "./codex-rate-limit.ts";
 
 const USAGE = "https://chatgpt.com/settings/usage";
 export const CHATGPT_IMAGE_BYTE_BUDGET = 30 * 1024 * 1024;
@@ -112,12 +113,14 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 					signal,
 					maxRetries: 0,
 					headers: { "OpenAI-Beta": null, ...options?.headers },
-					fetch: (input, init) => {
+					fetch: async (input, init) => {
 						check();
 						if (committed) throw new Error("ChatGPT does not retry admitted requests");
 						lifecycle?.beforeDispatch(scope!);
 						committed = true;
-						return delegate(input, init);
+						const response = await delegate(input, init);
+						recordCodexRateLimitHeaders(credentials.accountId, response.headers);
+						return response;
 					},
 					onPayload: async (raw, model) => {
 						const replacement = await options?.onPayload?.(raw, model);

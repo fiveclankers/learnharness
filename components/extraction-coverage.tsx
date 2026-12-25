@@ -407,7 +407,7 @@ function SessionCoverageRing({ chatId, refreshKey }: { chatId: string; refreshKe
 			{open && (
 				<AnchoredPopover anchorRef={anchorRef} insideRef={rootRef} title="Extraction coverage" role="region"
 					followAnchor focus="none" gap={6} testid="coverage-ring-popover" onClose={() => { setOpen(false); return "closed"; }}
-					className="w-64 rounded-xl border bg-card p-3 text-xs shadow-xl">
+					className="w-64 max-w-[calc(100vw-1rem)] rounded-xl border bg-card p-3 text-xs shadow-xl">
 					<CoverageRingDetail coverage={coverage} chunkTokens={graph.chunkTokens} />
 				</AnchoredPopover>
 			)}

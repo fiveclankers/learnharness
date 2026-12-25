@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { SERVER_EVENT_TYPES, type PluginFrontendModule, type ServerEvent } from "@/src/core";
+import { randomHex, SERVER_EVENT_TYPES, type PluginFrontendModule, type ServerEvent } from "@/src/core";
 import { useNotifyHub } from "@/components/server-events";
 import { PluginFrontendManager, type PluginHost, type PluginMount, type PluginSnapshot } from "@/components/plugin-manager";
 import { createPluginUiStore, PluginUiHost } from "@/components/plugin-ui-host";
@@ -12,6 +12,19 @@ import { openRegisteredSidePanel } from "./right-panel-restoration";
 import { closeRegisteredPageWindow, openRegisteredPageWindow } from "./registered-page-windows";
 
 const EMPTY: PluginSnapshot = { plugins: [], codeBlocks: [], toolRenderers: [], directory: "", conflicts: [], loading: true, refreshing: false };
+
+// Plain-HTTP LAN access (e.g. phone on http://192.168.x.x:3000) is a non-secure
+// context where browsers omit crypto.randomUUID. Patch it once for bundled plugins.
+if (typeof window !== "undefined" && typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID !== "function") {
+	try {
+		const fallbackUuid = (): `${string}-${string}-${string}-${string}-${string}` => {
+			const h = randomHex(16);
+			const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
+			return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+		};
+		Object.defineProperty(globalThis.crypto, "randomUUID", { value: fallbackUuid, configurable: true });
+	} catch { /* ignore read-only crypto in locked-down environments */ }
+}
 const emptySubscribe = () => () => {};
 const emptySnapshot = () => EMPTY;
 const PluginsContext = createContext<{ manager: PluginFrontendManager | null; snapshot: PluginSnapshot; uiStore: ReturnType<typeof createPluginUiStore> | null }>({ manager: null, snapshot: EMPTY, uiStore: null });

@@ -47,7 +47,8 @@
 }
 
 /* Palette (owner's hexes): main #141414, raised #1C1C1C, edges #434343.
-   Mono chrome = JetBrains Mono; prose = Source Sans 3; titles = CMU Serif.
+   UI chrome, prose, and session names use SF Pro; code uses SF Mono
+   (with bundled Source Sans 3 / JetBrains Mono fallbacks).
    Dark is the default variant (:root) and the `.dark` class on <html>.
    THEMES (theme wave, 2026-11-04): the active theme's colors land as
    inline variables on <html> (app/layout.tsx first paint, then the
@@ -96,7 +97,8 @@
 	   change one, change both. (owner, typography round 4: snapped from
 	   the reskin's hand-tuned 16.5 to the ladder's 16.) */
 	--lh-prose-size: 16px;
-	--lh-prose-leading: 1.5;
+	--lh-prose-leading: 1.55;
+	--lh-code-size: 13px;
 	/* Markdown heading weight (appearance settings; 900 = the Black cut). */
 	--lh-heading-weight: 900;
 	/* Chat diagrams (Pele): bind to house tokens so dark, light, and custom
@@ -122,7 +124,7 @@
 	color-scheme: light;
 }
 
-/* CMU Serif bold (titles) — bundled local file, no CDN dependency. */
+/* CMU Serif bold for the optional font in the reading picker. */
 @font-face {
 	font-family: "lh-cmu";
 	src: url("/fonts/cmunbx.ttf") format("truetype");
@@ -132,12 +134,11 @@
 }
 
 @theme inline {
-	/* Chrome/code = JetBrains Mono; sans surfaces follow the reading font
-	   (Source Sans 3 by default). The loading-face variables attach in
-	   app/layout.tsx. Keep the sans alias pointed at the RUNTIME prose token,
-	   not the loading face, so font-sans also honors Appearance changes. */
-	--font-ui: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
-	--font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+	/* Code = SF Mono (with JetBrains Mono bundled fallback); sans surfaces
+	   follow the reading font (SF Pro by default, with Source Sans 3
+	   bundled fallback). --font-ui, --font-prose, and --font-title live in
+	   the NON-inline @theme below so their utilities read runtime tokens. */
+	--font-mono: "SF Mono", var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
 	--font-sans: var(--font-prose);
 	/* The modular type ladder — each size carries its own line-height.
 	   Component sizes must pull from this ladder. (owner, typography
@@ -204,11 +205,12 @@ body {
 }
 
 /* Teaching prose (the markdown renderer's container gets .lh-prose):
-   Source Sans 3 with the size/leading tokens; emphasis color bound to
-   the settings-ready tokens. */
+   SF Pro (with Source Sans 3 fallback) and the size/leading tokens;
+   emphasis color bound to the settings-ready tokens. */
 .lh-prose {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
+	font-weight: var(--font-weight-medium);
 	line-height: var(--lh-prose-leading);
 }
 
@@ -435,14 +437,10 @@ body {
 	overflow-y: auto;
 }
 
-/* Session-name weight (owner, fix wave round 3): with the serif toggle
-   OFF, --font-title resolves to the prose font — Source Sans 3 is loaded
-   as a VARIABLE font, and without an explicit weight the titles render at
-   400, a whisper next to CMU's bold-only face. Request 900: the variable
-   font takes it, and CMU (a single 700 face) snaps to its nearest
-   available weight — the same rendering it already had. */
+/* Session names share the interface's family by default and keep a
+   distinct heading weight when they follow a custom reading font. */
 .font-title {
-	font-weight: 900;
+	font-weight: var(--font-weight-semibold);
 }
 
 .lh-prose :where(strong, b) {
@@ -533,16 +531,17 @@ blockquote[data-streamdown="blockquote"] { padding-left: var(--lh-md-quote-inset
 .lh-structure-plan-box { border-color: var(--color-line-strong); }
 .lh-structure-plan-box:focus-visible { border-color: var(--color-ring); }
 
-/* lh-input (owner, typography round 2): lh-prose's 1.5 READING leading
+/* lh-input (owner, typography round 2): lh-prose's relaxed reading leading
    makes typing carets tower over the glyphs — the caret fills the line
-   box (24px at 16px text, ~2× the glyph height). Inputs are not
+   box (about 25px at 16px text). Inputs are not
    paragraphs: a tighter 1.25 leading brings the caret to the font-metric
    floor (~20px, as close to the glyphs as Chromium will draw it) while
    wrapped lines in growing textareas still read fine. Rendered prose keeps
-   1.5 — the two share family and size, they differ only in leading. */
+   relaxed leading. The two share family, size, and weight. */
 .lh-input {
 	font-family: var(--font-prose);
 	font-size: var(--lh-prose-size);
+	font-weight: var(--font-weight-medium);
 	line-height: 1.25;
 }
 
@@ -830,8 +829,14 @@ blockquote[data-streamdown="blockquote"] { padding-left: var(--lh-md-quote-inset
 /* Keep shared defaults below caller utilities passed to MarkdownCode. */
 @layer components {
 	code[data-streamdown="inline-code"] {
-		@apply rounded px-1.5 py-0.5 font-mono text-sm;
+		@apply rounded px-1.5 py-0.5 font-mono;
+		font-size: var(--lh-code-size);
+		font-weight: var(--font-weight-medium);
 		color: var(--lh-ink-code);
+	}
+	[data-streamdown="code-block"] :is(pre, code) {
+		font-size: var(--lh-code-size);
+		font-weight: var(--font-weight-medium);
 	}
 }
 .lh-prose [data-lh-md-code] { @apply font-mono text-sm; }
@@ -1264,12 +1269,12 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 	opacity: 1;
 }
 
-/* Runtime font contracts: Appearance overrides the reading family and,
-   independently, whether titles use serif or the reading family. Non-inline
-   utilities read these vars; Source Sans 3 remains the default/loading face. */
+/* Runtime font tokens share SF Pro by default. Non-inline utilities read
+   the Appearance overrides for prose and titles. */
 @theme {
-	--font-prose: var(--font-sans3), ui-sans-serif, system-ui, sans-serif;
-	--font-title: "lh-cmu", serif;
+	--font-ui: "SF Pro", var(--font-sans3), -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+	--font-prose: var(--font-ui);
+	--font-title: var(--font-ui);
 }
 
 /* Card enter (owner round, 2026-10-05): the transcript cards' one-shot
@@ -1452,4 +1457,22 @@ header:has(> [data-right-panel-reveal]:not([hidden])) > [data-top-bar-flow] {
 }
 @media (prefers-reduced-motion: reduce) {
 	.lh-source-highlight { animation-timing-function: step-end; }
+}
+
+@media (max-width: 639px) {
+	.lh-transcript-column {
+		padding-inline: 0.75rem;
+	}
+	.katex-display,
+	[data-testid="md-table"] > .overflow-x-auto,
+	[data-streamdown="code-block-body"],
+	[data-session-surface] [data-streamdown="inline-code"],
+	[data-session-surface] :not(.katex-display) > .katex,
+	[data-session-surface] .lh-nobreak {
+		-webkit-overflow-scrolling: touch;
+	}
+	[data-streamdown="mermaid"] {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+	}
 }

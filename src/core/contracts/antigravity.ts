@@ -29,3 +29,25 @@ export interface AntigravityStatus {
 
 // Minimum supported native default-agent ACP build with HTTP MCP and native resume.
 export const ANTIGRAVITY_MINIMUM_VERSION = "1.5.28";
+
+export type AntigravityQuotaWindowKind = "session" | "weekly" | "monthly" | "other";
+
+export interface AntigravityQuotaWindow {
+	id: string;
+	kind: AntigravityQuotaWindowKind;
+	label: string;
+	usedPercent: number;
+	remainingPercent: number;
+	resetsAt?: string;
+}
+
+export interface AntigravityQuotaResponse {
+	available: boolean;
+	source: "bridge" | "cli" | "none";
+	accountId: string;
+	accountLabel: string;
+	windows: AntigravityQuotaWindow[];
+	fetchedAt: string | null;
+	stale: boolean;
+	error: string | null;
+}
